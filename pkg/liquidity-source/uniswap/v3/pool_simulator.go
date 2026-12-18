@@ -240,6 +240,13 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 // and the unspent input is reported in RemainingTokenAmountIn.
 func (p *PoolSimulator) CalcAmountOutWithPriceLimit(param pool.CalcAmountOutParams,
 	sqrtPriceLimitX96 uint256.Int) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(param, sqrtPriceLimitX96, nil)
+}
+
+// calcAmountOut is CalcAmountOutWithPriceLimit, swapping with output when it is given (an OutQuoter's
+// ladder, for the zero limit) instead of the pool's own GetOutputAmountV2.
+func (p *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams, sqrtPriceLimitX96 uint256.Int,
+	output func(uint256.Int) (SwapResult, error)) (*pool.CalcAmountOutResult, error) {
 	tokenAmountIn, tokenOut := param.TokenAmountIn, param.TokenOut
 	tokenIn := tokenAmountIn.Token
 	tokenInIndex, tokenOutIndex := p.GetTokenIndex(tokenIn), p.GetTokenIndex(tokenOut)
@@ -258,7 +265,13 @@ func (p *PoolSimulator) CalcAmountOutWithPriceLimit(param pool.CalcAmountOutPara
 		return nil, ErrOverflow
 	}
 	zeroForOne := tokenInIndex == 0
-	result, err := p.V3Pool.GetOutputAmountV2(zeroForOne, amountIn, sqrtPriceLimitX96)
+	var result SwapResult
+	var err error
+	if output != nil {
+		result, err = output(amountIn)
+	} else {
+		result, err = p.V3Pool.GetOutputAmountV2(zeroForOne, amountIn, sqrtPriceLimitX96)
+	}
 	if err != nil {
 		return nil, err
 	} else if !p.allowEmptyTicks && result.AmountCalculated.Sign() <= 0 {
