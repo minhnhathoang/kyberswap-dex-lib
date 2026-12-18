@@ -55,6 +55,12 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 }
 
 func (p *PoolSimulator) CalcAmountOut(params pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(params, p.getSwapOut)
+}
+
+// calcAmountOut is CalcAmountOut with the swap made by getSwapOut.
+func (p *PoolSimulator) calcAmountOut(params pool.CalcAmountOutParams,
+	getSwapOut func(amountIn *big.Int, swapForY bool) (*swapResult, error)) (*pool.CalcAmountOutResult, error) {
 	tokenAmountIn, tokenOut := params.TokenAmountIn, params.TokenOut
 	if err := p.validateTokens([]string{tokenAmountIn.Token, tokenOut}); err != nil {
 		return nil, err
@@ -62,7 +68,7 @@ func (p *PoolSimulator) CalcAmountOut(params pool.CalcAmountOutParams) (*pool.Ca
 	amountIn := tokenAmountIn.Amount
 	swapForY := tokenAmountIn.Token == p.Info.Tokens[0]
 
-	swapOutResult, err := p.getSwapOut(amountIn, swapForY)
+	swapOutResult, err := getSwapOut(amountIn, swapForY)
 	if err != nil {
 		return nil, err
 	}
@@ -314,24 +320,43 @@ func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*swapResul
 	if overflow {
 		return nil, ErrInvalidAmount
 	}
+	st := p.swapOutStart()
+	return p.swapOutFrom(&st, amountsInLeft, swapForY, nil)
+}
+
+// swapOutState is where a swap of an amount in stands at the top of its loop over bins: the bin it
+// is at, the fee parameters, and what it has taken out, paid and put into the bins before it.
+type swapOutState struct {
+	id                 uint32
+	params             parameters
+	amountOut, swapFee uint256.Int
+	binsReserveChanges []binReserveChanges
+}
+
+// swapOutStart is the state a swap starts at.
+func (p *PoolSimulator) swapOutStart() swapOutState {
+	params := p.copyParameters()
+	params = params.updateReferences(p.blockTimestamp)
+	return swapOutState{id: params.ActiveBinID, params: *params}
+}
+
+// swapOutFrom goes on with the swap at st with amountsInLeft still to swap. When atTop is set, it is
+// called at the top of each loop after the first with the state and what is left, and stops the
+// swap, with no result, when it answers false.
+func (p *PoolSimulator) swapOutFrom(st *swapOutState, amountsInLeft *uint256.Int, swapForY bool,
+	atTop func(*swapOutState, *uint256.Int) bool) (*swapResult, error) {
 	var (
-		binStep            = p.binStep
-		amountOut          uint256.Int
-		swapFee            uint256.Int
-		binsReserveChanges []binReserveChanges
-		protocolShare      uint256.Int
+		binStep       = p.binStep
+		protocolShare uint256.Int
 
 		// one bin's amounts, reused bin after bin
 		amountsInWithFees, amountsOutOfBin, totalFees, pFee uint256.Int
 	)
 	protocolShare.SetUint64(uint64(p.staticFeeParams.ProtocolShare))
 
-	params := p.copyParameters()
-	id := params.ActiveBinID
-
-	params = params.updateReferences(p.blockTimestamp)
-
+	params := &st.params
 	for {
+		id := st.id
 		binArrIdx, err := p.findBinArrIndex(id)
 		if err != nil {
 			return nil, err
@@ -347,14 +372,14 @@ func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*swapResul
 
 			if amountsInWithFees.Sign() > 0 {
 				amountsInLeft.Sub(amountsInLeft, &amountsInWithFees)
-				amountOut.Add(&amountOut, &amountsOutOfBin)
-				swapFee.Add(&swapFee, &totalFees)
+				st.amountOut.Add(&st.amountOut, &amountsOutOfBin)
+				st.swapFee.Add(&st.swapFee, &totalFees)
 
 				if err := scalarMulDivBasisPointRoundDown(&pFee, &totalFees, &protocolShare); err != nil {
 					return nil, err
 				}
 				amountsInWithFees.Sub(&amountsInWithFees, &pFee)
-				binsReserveChanges = append(binsReserveChanges,
+				st.binsReserveChanges = append(st.binsReserveChanges,
 					newBinReserveChanges(id, !swapForY, &amountsInWithFees, &amountsOutOfBin))
 			}
 
@@ -369,17 +394,20 @@ func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*swapResul
 			return nil, ErrNotFoundBinID
 		}
 
-		id = nextID
+		st.id = nextID
+		if atTop != nil && !atTop(st, amountsInLeft) {
+			return nil, nil
+		}
 	}
 
-	params.ActiveBinID = id
+	params.ActiveBinID = st.id
 
 	ret := swapResult{
-		Amount:             &amountOut,
-		Fee:                &swapFee,
-		BinsReserveChanges: binsReserveChanges,
+		Amount:             &st.amountOut,
+		Fee:                &st.swapFee,
+		BinsReserveChanges: st.binsReserveChanges,
 		Parameters:         params,
-		NewActiveID:        id,
+		NewActiveID:        st.id,
 	}
 
 	return &ret, nil

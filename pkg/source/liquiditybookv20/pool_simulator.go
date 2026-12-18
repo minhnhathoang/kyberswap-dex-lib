@@ -65,6 +65,12 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 }
 
 func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(param, p.getSwapOut)
+}
+
+// calcAmountOut is CalcAmountOut with the swap made by getSwapOut.
+func (p *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams,
+	getSwapOut func(amountIn *big.Int, swapForY bool) (*getSwapOutResult, error)) (*pool.CalcAmountOutResult, error) {
 	tokenAmountIn := param.TokenAmountIn
 	tokenOut := param.TokenOut
 	err := p.validateTokens([]string{tokenAmountIn.Token, tokenOut})
@@ -74,7 +80,7 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 	amountIn := tokenAmountIn.Amount
 	swapForY := tokenAmountIn.Token == p.Info.Tokens[0]
 
-	swapOutResult, err := p.getSwapOut(amountIn, swapForY)
+	swapOutResult, err := getSwapOut(amountIn, swapForY)
 	if err != nil {
 		return nil, err
 	}
@@ -98,26 +104,47 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 }
 
 func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*getSwapOutResult, error) {
-	var (
-		id                 = p.activeBinID
-		amountInLeft       = new(big.Int).Set(amountIn)
-		amountOut          = new(big.Int)
-		swapFee            = new(big.Int)
-		binsReserveChanges []binReserveChanges
-	)
+	st := p.swapOutStart()
+	return p.swapOutFrom(&st, new(big.Int).Set(amountIn), swapForY, nil)
+}
 
+// swapOutState is where a swap of an amount in stands at the top of its loop over bins: the bin it
+// is at, the fee parameters, and what it has taken out, paid and put into the bins before it.
+type swapOutState struct {
+	id                 uint32
+	fp                 feeParameters
+	amountOut, swapFee *big.Int
+	binsReserveChanges []binReserveChanges
+}
+
+// swapOutStart is the state a swap starts at.
+func (p *PoolSimulator) swapOutStart() swapOutState {
 	// All fields are value type, so we can copy directly.
 	fp := p.feeParams
-	fp.updateVariableFeeParameters(p.blockTimestamp, id)
+	fp.updateVariableFeeParameters(p.blockTimestamp, p.activeBinID)
+	return swapOutState{id: p.activeBinID, fp: fp, amountOut: new(big.Int), swapFee: new(big.Int)}
+}
+
+// swapOutFrom goes on with the swap at st with amountInLeft still to swap. When atTop is set, it is
+// called at the top of each loop after the first with the state and what is left, and stops the
+// swap, with no result, when it answers false.
+func (p *PoolSimulator) swapOutFrom(st *swapOutState, amountInLeft *big.Int, swapForY bool,
+	atTop func(*swapOutState, *big.Int) bool) (*getSwapOutResult, error) {
+	var (
+		amountOut = st.amountOut
+		swapFee   = st.swapFee
+	)
+	fp := &st.fp
 
 	for {
+		id := st.id
 		binArrIdx, err := p.findBinArrIndex(id)
 		if err != nil {
 			return nil, err
 		}
 		bin := p.bins[binArrIdx]
 		if !bin.isEmptyForSwap(!swapForY) {
-			amountInToBin, amountOutOfBin, totalFee, _, err := bin.getAmounts(&fp, id, swapForY, amountInLeft)
+			amountInToBin, amountOutOfBin, totalFee, _, err := bin.getAmounts(fp, id, swapForY, amountInLeft)
 			if err != nil {
 				return nil, err
 			}
@@ -130,7 +157,7 @@ func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*getSwapOu
 			newBinReserveChanges := newBinReserveChanges(
 				id, !swapForY, amountInToBin, amountOutOfBin,
 			)
-			binsReserveChanges = append(binsReserveChanges, newBinReserveChanges)
+			st.binsReserveChanges = append(st.binsReserveChanges, newBinReserveChanges)
 		}
 
 		if amountInLeft.Sign() == 0 {
@@ -142,15 +169,18 @@ func (p *PoolSimulator) getSwapOut(amountIn *big.Int, swapForY bool) (*getSwapOu
 			return nil, err
 		}
 
-		id = nextID
+		st.id = nextID
+		if atTop != nil && !atTop(st, amountInLeft) {
+			return nil, nil
+		}
 	}
 
 	ret := getSwapOutResult{
 		AmountOut:          amountOut,
 		Fee:                swapFee,
-		BinsReserveChanges: binsReserveChanges,
-		FeeParameters:      fp,
-		NewActiveID:        id,
+		BinsReserveChanges: st.binsReserveChanges,
+		FeeParameters:      *fp,
+		NewActiveID:        st.id,
 	}
 
 	return &ret, nil

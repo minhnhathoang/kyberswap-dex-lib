@@ -110,7 +110,15 @@ func newPoolSimulator(entityPool entity.Pool, chainID valueobject.ChainID, stale
 	return p, nil
 }
 
-func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (swapResult *pool.CalcAmountOutResult, err error) {
+func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(param, (*uniswapv3.PoolSimulator).CalcAmountOut)
+}
+
+// calcAmountOut is CalcAmountOut with the v3 quote of the pool's state, or of a copy of it with
+// the fee a hook set, made by inner.
+func (p *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams,
+	inner func(*uniswapv3.PoolSimulator, pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error),
+) (swapResult *pool.CalcAmountOutResult, err error) {
 	originalTokenIn, originalTokenOut := param.TokenAmountIn.Token, param.TokenOut
 	var wrapAdditionalGas int64
 	var beforeSwapResult *BeforeSwapResult
@@ -187,7 +195,7 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (swapResul
 	// If no hooks, just do swap
 	poolSim := p.PoolSimulator
 	if p.hook == nil {
-		return p.PoolSimulator.CalcAmountOut(param)
+		return inner(p.PoolSimulator, param)
 	}
 
 	tokenIn := param.TokenAmountIn.Token
@@ -222,7 +230,7 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (swapResul
 		}
 	}
 
-	if swapResult, err = poolSim.CalcAmountOut(pool.CalcAmountOutParams{
+	if swapResult, err = inner(poolSim, pool.CalcAmountOutParams{
 		TokenAmountIn: pool.TokenAmount{
 			Token:  tokenIn,
 			Amount: amountIn,

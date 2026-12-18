@@ -118,6 +118,13 @@ func (p *PoolSimulator) CalcAmountIn(param pool.CalcAmountInParams) (*pool.CalcA
 }
 
 func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(param, p._calculateSwapAndLock)
+}
+
+// calcAmountOut is CalcAmountOut with the swap made by swap.
+func (p *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams,
+	swap func(zeroToOne bool, amountRequired *v3Utils.Int256, limitSqrtPrice *v3Utils.Uint160) (*SwapResult, error),
+) (*pool.CalcAmountOutResult, error) {
 	tokenAmountIn, tokenOut := param.TokenAmountIn, param.TokenOut
 	tokenInIndex, tokenOutIndex := p.GetTokenIndex(tokenAmountIn.Token), p.GetTokenIndex(tokenOut)
 	if tokenInIndex < 0 || tokenOutIndex < 0 {
@@ -134,7 +141,7 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 		return nil, errors.WithMessage(err, "CalcAmountOut")
 	}
 
-	swapResult, err := p._calculateSwapAndLock(zeroForOne, &amountIn, &priceLimit)
+	swapResult, err := swap(zeroForOne, &amountIn, &priceLimit)
 	if err != nil {
 		return nil, fmt.Errorf("_calculateSwapAndLock failed: %v", err)
 	} else if swapResult.amountCalculated.Sign() >= 0 {
