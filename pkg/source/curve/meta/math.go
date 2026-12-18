@@ -20,7 +20,15 @@ func (t *PoolSimulator) _xp_mem(_balances []*uint256.Int, vPrice *uint256.Int) (
 	return ret, nil
 }
 
+// _get_D is solveD, through the pool's memo of solved invariants when it has one.
 func (t *PoolSimulator) _get_D(xp []*uint256.Int, a *uint256.Int) (*uint256.Int, error) {
+	if t.dMemo == nil || a == nil {
+		return t.solveD(xp, a)
+	}
+	return t.dMemo.getD(t, xp, a)
+}
+
+func (t *PoolSimulator) solveD(xp []*uint256.Int, a *uint256.Int) (*uint256.Int, error) {
 	numTokens := len(xp)
 	var s uint256.Int
 	for i := range numTokens {

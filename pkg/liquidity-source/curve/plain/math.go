@@ -70,9 +70,17 @@ func xpMem_inplace(
 	return numTokens
 }
 
+// getD is solveD, through the pool's memo of solved invariants when it has one.
+func (t *PoolSimulator) getD(xp []uint256.Int, a *uint256.Int, D *uint256.Int) error {
+	if t.dMemo == nil || a == nil {
+		return t.solveD(xp, a, D)
+	}
+	return t.dMemo.getD(t, xp, a, D)
+}
+
 // D invariant calculation in non-overflowing integer operations iteratively
 // - `D`: output
-func (t *PoolSimulator) getD(xp []uint256.Int, a *uint256.Int, D *uint256.Int) error {
+func (t *PoolSimulator) solveD(xp []uint256.Int, a *uint256.Int, D *uint256.Int) error {
 	var S uint256.Int
 	S.Clear()
 	for i := range xp {

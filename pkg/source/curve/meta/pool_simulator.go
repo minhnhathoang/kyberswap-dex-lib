@@ -51,6 +51,8 @@ type PoolSimulator struct {
 	LpSupply       *uint256.Int
 	APrecision     *uint256.Int
 	gas            curve.Gas
+
+	dMemo *dMemo // nil but in an out-quoter's copy
 }
 
 var _ = pool.RegisterFactoryMeta(curve.PoolTypeMeta, NewPoolSimulator)
@@ -128,6 +130,7 @@ func (t *PoolSimulator) CloneState() pool.IPoolSimulator {
 	cloned := *t
 	cloned.Info.Reserves = slices.Clone(t.Info.Reserves)
 	cloned.Reserves = slices.Clone(t.Reserves)
+	cloned.dMemo = nil
 	if t.basePool != nil {
 		if clonedBase, ok := t.basePool.CloneState().(ICurveBasePool); ok {
 			cloned.basePool = clonedBase

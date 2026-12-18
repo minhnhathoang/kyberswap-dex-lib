@@ -32,6 +32,8 @@ type PoolSimulator struct {
 
 	extra       Extra
 	staticExtra StaticExtra
+
+	dMemo *dMemo // nil but in a QuoteCopy
 }
 
 var _ = pool.RegisterFactory0(DexType, NewPoolSimulator)
@@ -157,6 +159,7 @@ func (t *PoolSimulator) CloneState() pool.IPoolSimulator {
 	cloned := *t
 	cloned.Info.Reserves = slices.Clone(t.Info.Reserves)
 	cloned.reserves = slices.Clone(t.reserves)
+	cloned.dMemo = nil
 	return &cloned
 }
 
