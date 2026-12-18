@@ -118,6 +118,16 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 }
 
 func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return p.calcAmountOut(param, p.calculateSwap)
+}
+
+// calculateSwapFunc is calculateSwap's signature.
+type calculateSwapFunc func(overrideFee, pluginFee uint32, zeroToOne bool, amountRequired,
+	limitSqrtPrice *uint256.Int, o *swapOutcome) error
+
+// calcAmountOut is CalcAmountOut with the swap's steps made by calc.
+func (p *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams, calc calculateSwapFunc) (
+	*pool.CalcAmountOutResult, error) {
 	tokenAmtIn, tokenOut := param.TokenAmountIn, param.TokenOut
 	tokenIn := tokenAmtIn.Token
 	var amtRequired uint256.Int
@@ -126,7 +136,7 @@ func (p *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 	}
 
 	b := &calcAmountOutBacking{}
-	if err := p.swap(tokenIn, tokenOut, &amtRequired, &b.o); err != nil {
+	if err := p.swapWith(tokenIn, tokenOut, &amtRequired, &b.o, calc); err != nil {
 		return nil, err
 	} else if b.o.calculated.IsZero() {
 		return nil, ErrZeroAmountCalculated
@@ -213,6 +223,12 @@ type calcAmountInBacking struct {
 
 // swap quotes amtRequired (positive exact-in, negative exact-out) into o, consuming amtRequired.
 func (p *PoolSimulator) swap(tokenIn, tokenOut string, amtRequired *uint256.Int, o *swapOutcome) error {
+	return p.swapWith(tokenIn, tokenOut, amtRequired, o, p.calculateSwap)
+}
+
+// swapWith is swap with its steps made by calc.
+func (p *PoolSimulator) swapWith(tokenIn, tokenOut string, amtRequired *uint256.Int, o *swapOutcome,
+	calc calculateSwapFunc) error {
 	if !p.globalState.Unlocked {
 		return ErrPoolLocked
 	}
@@ -240,7 +256,7 @@ func (p *PoolSimulator) swap(tokenIn, tokenOut string, amtRequired *uint256.Int,
 	if err = p.sqrtPriceLimit(zeroForOne, &priceLimit); err != nil {
 		return err
 	}
-	return p.calculateSwap(overrideFee, pluginFee, zeroForOne, amtRequired, &priceLimit, o)
+	return calc(overrideFee, pluginFee, zeroForOne, amtRequired, &priceLimit, o)
 }
 
 func (p *PoolSimulator) CloneState() pool.IPoolSimulator {
@@ -444,53 +460,102 @@ func (p *PoolSimulator) getAverageVolatilityLast() (*uint256.Int, error) {
 
 func (p *PoolSimulator) calculateSwap(overrideFee, pluginFee uint32, zeroToOne bool, amountRequired,
 	limitSqrtPrice *uint256.Int, o *swapOutcome) error {
+	st, c, err := p.calculateSwapStart(overrideFee, pluginFee, zeroToOne, amountRequired, limitSqrtPrice)
+	if err != nil {
+		return err
+	}
+	if _, err = p.calculateSwapFrom(&st, &c, zeroToOne, limitSqrtPrice, o, nil); err != nil {
+		return err
+	}
+	amountRequired.Set(&st.amountRequired)
+	return nil
+}
+
+// swapConsts are what a swap's steps take that its loop does not change.
+type swapConsts struct {
+	exactInput                     bool
+	fee                            uint64
+	pluginFee                      uint32
+	pluginFeeU, feeU, communityFee uint256.Int
+}
+
+// swapState is where a swap stands at the top of its loop: what is left to swap, the price,
+// liquidity and ticks it is at, what it calculated, crossed and took in fees, and the loops it made.
+type swapState struct {
+	amountRequired                      uint256.Int
+	liquidity, price, calculated        uint256.Int
+	currentTick, initializedTick        int32
+	ticksCrossed                        int64
+	communityFeeAmount, pluginFeeAmount uint256.Int
+	loops                               int
+}
+
+// calculateSwapStart is the state a swap of amountRequired starts at and its constants, or why it
+// cannot start.
+func (p *PoolSimulator) calculateSwapStart(overrideFee, pluginFee uint32, zeroToOne bool, amountRequired,
+	limitSqrtPrice *uint256.Int) (st swapState, c swapConsts, err error) {
 	if amountRequired.IsZero() {
-		return ErrZeroAmountRequired
+		return st, c, ErrZeroAmountRequired
 	}
-	exactInput := amountRequired.Sign() > 0
+	c.exactInput = amountRequired.Sign() > 0
+	st.amountRequired.Set(amountRequired)
 
-	currentLiquidity, currentPrice := &o.liquidity, &o.price
-	currentLiquidity.Set(p.liquidity)
-	currentPrice.Set(p.globalState.Price)
-	if currentPrice.IsZero() {
-		return ErrNotInitialized
+	st.liquidity.Set(p.liquidity)
+	st.price.Set(p.globalState.Price)
+	if st.price.IsZero() {
+		return st, c, ErrNotInitialized
 	}
-	currentTick := p.globalState.Tick
+	st.currentTick = p.globalState.Tick
 
-	fee := uint64(lo.Ternary(overrideFee != 0, overrideFee, uint32(p.globalState.LastFee)) + pluginFee)
-	if fee >= 1e6 {
-		return ErrIncorrectPluginFee
+	c.fee = uint64(lo.Ternary(overrideFee != 0, overrideFee, uint32(p.globalState.LastFee)) + pluginFee)
+	if c.fee >= 1e6 {
+		return st, c, ErrIncorrectPluginFee
 	}
-	var pluginFeeU, feeU, communityFee uint256.Int
-	pluginFeeU.SetUint64(uint64(pluginFee))
-	feeU.SetUint64(fee)
-	communityFee.SetUint64(uint64(p.globalState.CommunityFee))
+	c.pluginFee = pluginFee
+	c.pluginFeeU.SetUint64(uint64(pluginFee))
+	c.feeU.SetUint64(c.fee)
+	c.communityFee.SetUint64(uint64(p.globalState.CommunityFee))
 
+	currentPrice := &st.price
 	if zeroToOne && !limitSqrtPrice.Lt(currentPrice) || !limitSqrtPrice.Gt(MIN_SQRT_RATIO) ||
 		!zeroToOne && !limitSqrtPrice.Gt(currentPrice) || !limitSqrtPrice.Lt(MAX_SQRT_RATIO) {
-		return ErrInvalidLimitSqrtPrice
+		return st, c, ErrInvalidLimitSqrtPrice
 	}
+	st.initializedTick = st.currentTick
+	return st, c, nil
+}
+
+// calculateSwapFrom goes on with the swap at st into o. When atTop is set, it is called at the top
+// of each loop after the first with the state, and stops the swap, answering false, when it does.
+func (p *PoolSimulator) calculateSwapFrom(st *swapState, c *swapConsts, zeroToOne bool,
+	limitSqrtPrice *uint256.Int, o *swapOutcome, atTop func(*swapState) bool) (bool, error) {
+	exactInput, fee, pluginFee := c.exactInput, c.fee, c.pluginFee
+	pluginFeeU, feeU, communityFee := &c.pluginFeeU, &c.feeU, &c.communityFee
+	amountRequired := &st.amountRequired
+	currentLiquidity, currentPrice := &st.liquidity, &st.price
 
 	var step PriceMovementCache
-	var communityFeeAmount, pluginFeeAmount, delta uint256.Int
-	initializedTick := currentTick
-	var ticksCrossed int64
+	var delta uint256.Int
 	// swap until there is remaining input or output tokens, or we reach the price limit.
 	// limit by maxSwapLoop to make sure we won't loop infinitely because of a bug somewhere
-	for range maxSwapLoop {
+	for st.loops < maxSwapLoop {
+		if st.loops > 0 && atTop != nil && !atTop(st) {
+			return false, nil
+		}
+		st.loops++
 		// Algebra crosses straight to the next tick in the list; the SDK's word-by-word search reached the
 		// same tick, with the same errors past either end of the list. Every list tick counts as
 		// initialized, as it did there.
-		nextTick, _, err := p.ticks.NextInitializedTickIndex(int(initializedTick), zeroToOne)
+		nextTick, _, err := p.ticks.NextInitializedTickIndex(int(st.initializedTick), zeroToOne)
 		if err != nil {
-			return err
+			return false, err
 		}
 		step.nextTick = int32(nextTick)
-		ticksCrossed++
+		st.ticksCrossed++
 
 		step.stepSqrtPrice.Set(currentPrice)
 		if err = uniswapv3.GetSqrtRatioAtTick(nextTick, &step.nextTickPrice); err != nil {
-			return err
+			return false, err
 		}
 
 		targetPrice := &step.nextTickPrice
@@ -500,57 +565,57 @@ func (p *PoolSimulator) calculateSwap(overrideFee, pluginFee uint32, zeroToOne b
 
 		if err = movePriceTowardsTarget(zeroToOne, currentPrice, targetPrice, currentLiquidity, amountRequired, fee,
 			&step.resultPrice, &step.input, &step.output, &step.feeAmount); err != nil {
-			return err
+			return false, err
 		}
 		currentPrice.Set(&step.resultPrice)
 
 		if exactInput {
 			amountRequired.Sub(amountRequired, &step.input).Sub(amountRequired, &step.feeAmount)
-			o.calculated.Sub(&o.calculated, &step.output)
+			st.calculated.Sub(&st.calculated, &step.output)
 		} else {
 			amountRequired.Add(amountRequired, &step.output)
-			o.calculated.Add(&o.calculated, &step.input).Add(&o.calculated, &step.feeAmount)
+			st.calculated.Add(&st.calculated, &step.input).Add(&st.calculated, &step.feeAmount)
 		}
 
 		if pluginFee > 0 && fee > 0 {
-			if err = uniswapv3.MulDivV2(&step.feeAmount, &pluginFeeU, &feeU, &delta, nil); err != nil {
-				return err
+			if err = uniswapv3.MulDivV2(&step.feeAmount, pluginFeeU, feeU, &delta, nil); err != nil {
+				return false, err
 			}
 			step.feeAmount.Sub(&step.feeAmount, &delta)
-			pluginFeeAmount.Add(&pluginFeeAmount, &delta)
+			st.pluginFeeAmount.Add(&st.pluginFeeAmount, &delta)
 		}
 
 		if communityFee.Sign() > 0 {
-			if err = uniswapv3.MulDivV2(&step.feeAmount, &communityFee, COMMUNITY_FEE_DENOMINATOR, &delta,
+			if err = uniswapv3.MulDivV2(&step.feeAmount, communityFee, COMMUNITY_FEE_DENOMINATOR, &delta,
 				nil); err != nil {
-				return err
+				return false, err
 			}
 			step.feeAmount.Sub(&step.feeAmount, &delta)
-			communityFeeAmount.Add(&communityFeeAmount, &delta)
+			st.communityFeeAmount.Add(&st.communityFeeAmount, &delta)
 		}
 
 		if currentPrice.Eq(&step.nextTickPrice) {
 			tickData, err := p.ticks.GetTick(nextTick)
 			if err != nil {
-				return err
+				return false, err
 			}
 
 			if zeroToOne {
-				currentTick = step.nextTick - 1
-				initializedTick = step.nextTick - 1
+				st.currentTick = step.nextTick - 1
+				st.initializedTick = step.nextTick - 1
 			} else {
-				currentTick = step.nextTick
-				initializedTick = step.nextTick
+				st.currentTick = step.nextTick
+				st.initializedTick = step.nextTick
 			}
 			if err = addDelta(currentLiquidity, tickData.LiquidityNet, zeroToOne); err != nil {
-				return err
+				return false, err
 			}
 		} else if !currentPrice.Eq(&step.stepSqrtPrice) {
 			currentTickInt, err := uniswapv3.GetTickAtSqrtRatio(currentPrice)
 			if err != nil {
-				return err
+				return false, err
 			}
-			currentTick = int32(currentTickInt)
+			st.currentTick = int32(currentTickInt)
 
 			break
 		}
@@ -560,11 +625,14 @@ func (p *PoolSimulator) calculateSwap(overrideFee, pluginFee uint32, zeroToOne b
 		}
 	}
 
+	o.liquidity.Set(currentLiquidity)
+	o.price.Set(currentPrice)
+	o.calculated.Set(&st.calculated)
 	o.remaining.Set(amountRequired)
-	o.fee.Add(&communityFeeAmount, &pluginFeeAmount)
-	o.tick = currentTick
-	o.gas = BaseGas + ticksCrossed*CrossInitTickGas
-	return nil
+	o.fee.Add(&st.communityFeeAmount, &st.pluginFeeAmount)
+	o.tick = st.currentTick
+	o.gas = BaseGas + st.ticksCrossed*CrossInitTickGas
+	return true, nil
 }
 
 // movePriceTowardsTarget prices one swap step into resultPrice, input, output and feeAmount, which
