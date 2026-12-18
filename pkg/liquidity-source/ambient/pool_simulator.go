@@ -90,7 +90,12 @@ func (p *PoolSimulator) CalcAmountOut(params pool.CalcAmountOutParams) (*pool.Ca
 	if err != nil {
 		return nil, err
 	}
+	return p.sweepResult(params, inBaseQty, &curve, &swap, accum, bmpView)
+}
 
+// sweepResult is CalcAmountOut's result for the sweep that left curve, swap, accum and bmpView.
+func (p *PoolSimulator) sweepResult(params pool.CalcAmountOutParams, inBaseQty bool, curve *CurveState,
+	swap *SwapDirective, accum *SwapAccum, bmpView *SnapshotBitmapView) (*pool.CalcAmountOutResult, error) {
 	if bmpView.BoundaryExceeded() && !swap.Qty.IsZero() {
 		return nil, ErrTickRangeExceeded
 	}
@@ -130,7 +135,7 @@ func (p *PoolSimulator) CalcAmountOut(params pool.CalcAmountOutParams) (*pool.Ca
 			Amount: remainingAmountIn,
 		},
 		Gas:      p.estimateGas(accum),
-		SwapInfo: SwapInfo{nextCurve: curve},
+		SwapInfo: SwapInfo{nextCurve: *curve},
 	}, nil
 }
 
