@@ -99,6 +99,12 @@ func (t *PoolSimulator) CloneState() pool.IPoolSimulator {
 }
 
 func (t *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.CalcAmountOutResult, error) {
+	return t.calcAmountOut(param, nil)
+}
+
+// calcAmountOut is CalcAmountOut with dCached, when not nil, as D of the current reserves at the current A.
+func (t *PoolSimulator) calcAmountOut(param pool.CalcAmountOutParams, dCached *big.Int) (*pool.CalcAmountOutResult,
+	error) {
 	tokenAmountIn := param.TokenAmountIn
 	tokenOut := param.TokenOut
 	// swap from token to token
@@ -109,7 +115,7 @@ func (t *PoolSimulator) CalcAmountOut(param pool.CalcAmountOutParams) (*pool.Cal
 			tokenIndexFrom,
 			tokenIndexTo,
 			tokenAmountIn.Amount,
-			nil,
+			dCached,
 		)
 		if err != nil {
 			return nil, err
