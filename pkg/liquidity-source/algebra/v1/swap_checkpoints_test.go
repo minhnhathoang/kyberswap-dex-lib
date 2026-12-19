@@ -29,9 +29,9 @@ func randBits(rng *rand.Rand, bits int) *uint256.Int {
 	return z.Rsh(z, uint(256-bits))
 }
 
-// randomOutQuoterPool is an algebra-v1 pool with positions drawn from rng, some of them thin, sparse
+// randomAmtOutQuoterPool is an algebra-v1 pool with positions drawn from rng, some of them thin, sparse
 // or away from the price.
-func randomOutQuoterPool(t *testing.T, rng *rand.Rand) *PoolSimulator {
+func randomAmtOutQuoterPool(t *testing.T, rng *rand.Rand) *PoolSimulator {
 	t.Helper()
 	spacing := []int{1, 10, 60, 200}[rng.Intn(4)]
 	tick := rng.Intn(400_000) - 200_000
@@ -89,20 +89,20 @@ func randomOutQuoterPool(t *testing.T, rng *rand.Rand) *PoolSimulator {
 	return p
 }
 
-// TestOutQuoterMatchesCalcAmtOut quotes random pools both ways through an out-quoter and through the
+// TestAmtOutQuoterMatchesCalcAmtOut quotes random pools both ways through an amount-out quoter and through the
 // pool's IPoolSim adapter, at amounts on a wide grid, at random, past int256 and around every step edge
 // of the quoter's walk, in a shuffled order, and needs equal results and errors.
-func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
+func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	quotes, edges := 0, 0
 	for i := 0; i < 1500; i++ {
-		p := randomOutQuoterPool(t, rng)
+		p := randomAmtOutQuoterPool(t, rng)
 		sim := pool.AsIPoolSim(p)
 		for _, in := range []string{"a", "b"} {
 			out := map[string]string{"a": "b", "b": "a"}[in]
-			q := pool.NewOutQuoter(sim, in, out)
+			q := pool.NewAmtOutQuoter(sim, in, out)
 			if q == nil {
-				t.Fatal("no out-quoter")
+				t.Fatal("no amount-out quoter")
 			}
 			var amounts []*uint256.Int
 			for x := 1.0; x < 1e60; x *= 1.4 {
@@ -129,7 +129,7 @@ func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
 				check(a)
 			}
 			// Around every mark the quoter's walk made, now that the amounts above walked it.
-			for _, l := range q.(*OutQuoter).ladder {
+			for _, l := range q.(*SwapCheckpoints).walks {
 				if l == nil {
 					continue
 				}

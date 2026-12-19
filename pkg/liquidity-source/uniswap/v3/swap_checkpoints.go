@@ -23,46 +23,46 @@ type swapCursor struct {
 	haveListTick        bool
 }
 
-// ladderMark is the cursor after a loop iteration of a swap that had input to spare, and the least
+// swapCheckpoint is the cursor after a loop iteration of a swap that had input to spare, and the least
 // input for which a swap from the pool's state passes through it with the same cursor.
-type ladderMark struct {
+type swapCheckpoint struct {
 	cur      swapCursor
 	safeFrom uint256.Int
 }
 
-// OutLadder quotes exact-input swaps of one direction on one pool state. It runs the swap loop once,
+// SwapCheckpoints quotes exact-input swaps of one direction on one pool state. It runs the swap loop once,
 // with input to spare, and keeps the loop's state after each iteration; a quote resumes the loop at
 // the last state its input passes through, instead of walking every tick before it again. A quote's
 // result is the one Pool.Swap gives, unit for unit.
 //
-// The state after an iteration that crossed to its target does not depend on the input, once the
-// input pays for the crossing and some is left before it (the loop stops when none is): ComputeSwapStep reaches its target when the input left, less fee,
-// covers the step's input. An iteration that also priced a run of empty words in float
-// (walkWordsFloat) walks as far for an input only when the input covers each word with room, so its
-// mark is used only for an input of at least twice the run's spend, after the fee, past the mark
-// before it; a smaller input resumes from the mark before, and the loop walks the run as Swap does.
+// The state after an iteration that crossed to its target does not depend on the input, once the input pays for the
+// crossing and some is left before it (the loop stops when none is): ComputeSwapStep reaches its target when the input
+// left, less fee, covers the step's input. An iteration that also priced a run of empty words in float (walkWordsFloat)
+// walks as far for an input only when the input covers each word with room, so its mark is used only for an input of at
+// least twice the run's spend, after the fee, past the mark before it; a smaller input resumes from the mark before,
+// and the loop walks the run as Swap does.
 //
-// The pool must not change while the ladder is used. A ladder is not safe for concurrent use.
-type OutLadder struct {
+// The pool must not change while the checkpoints are used. They are not safe for concurrent use.
+type SwapCheckpoints struct {
 	p          *Pool
 	zeroForOne bool
 	limit      uint256.Int
 	limitGiven bool // checked against the price as Swap checks a limit it is given
 	upEdges    *upEdgeTable
-	marks      []ladderMark
+	marks      []swapCheckpoint
 	live       swapCursor // the cursor after the last mark, with the spare input
 	ended      bool       // the loop ended: the price limit, or no tick left
 	err        error
 }
 
-// ladderSpare is the input the ladder's loop runs with: more than any token supply, small enough
+// checkpointSpare is the input the checkpoints' loop runs with: more than any token supply, small enough
 // that a sum of steps stays below 2^255.
-var ladderSpare = new(uint256.Int).Lsh(uint256.NewInt(1), 200)
+var checkpointSpare = new(uint256.Int).Lsh(uint256.NewInt(1), 200)
 
-// NewOutLadder is an exact-input ladder for zeroForOne swaps on p's current state, to the price limit
+// NewSwapCheckpoints makes exact-input checkpoints for zeroForOne swaps on p's current state, to the price limit
 // sqrtPriceLimitX96 (zero: the end of the price range, as Swap).
-func (p *Pool) NewOutLadder(zeroForOne bool, sqrtPriceLimitX96 uint256.Int) *OutLadder {
-	l := &OutLadder{p: p, zeroForOne: zeroForOne, limitGiven: !sqrtPriceLimitX96.IsZero()}
+func (p *Pool) NewSwapCheckpoints(zeroForOne bool, sqrtPriceLimitX96 uint256.Int) *SwapCheckpoints {
+	l := &SwapCheckpoints{p: p, zeroForOne: zeroForOne, limitGiven: !sqrtPriceLimitX96.IsZero()}
 	if sqrtPriceLimitX96.IsZero() {
 		if zeroForOne {
 			sqrtPriceLimitX96 = *MinSqrtRatioU256P1
@@ -72,7 +72,7 @@ func (p *Pool) NewOutLadder(zeroForOne bool, sqrtPriceLimitX96 uint256.Int) *Out
 	}
 	l.limit = sqrtPriceLimitX96
 	l.live = swapCursor{sqrtPriceX96: p.SqrtRatioX96, tick: p.TickCurrent, liquidity: p.Liquidity}
-	l.marks = []ladderMark{{cur: l.live}}
+	l.marks = []swapCheckpoint{{cur: l.live}}
 	if len(p.Ticks) == 0 {
 		l.ended = true
 	}
@@ -80,7 +80,7 @@ func (p *Pool) NewOutLadder(zeroForOne bool, sqrtPriceLimitX96 uint256.Int) *Out
 }
 
 // Swap is p.Swap(zeroForOne, amountIn, limit) for an exact input amountIn (not negative).
-func (l *OutLadder) Swap(amountIn uint256.Int) (SwapResult, error) {
+func (l *SwapCheckpoints) Swap(amountIn uint256.Int) (SwapResult, error) {
 	if !l.limitGiven {
 	} else if l.zeroForOne {
 		if l.limit.Lt(MinSqrtRatioU256) {
@@ -118,8 +118,8 @@ func (l *OutLadder) Swap(amountIn uint256.Int) (SwapResult, error) {
 	}, nil
 }
 
-// GetOutputAmountV2 is Pool.GetOutputAmountV2 for the ladder's direction and limit.
-func (l *OutLadder) GetOutputAmountV2(inputAmount uint256.Int) (SwapResult, error) {
+// GetOutputAmountV2 is Pool.GetOutputAmountV2 for the checkpoints' direction and limit.
+func (l *SwapCheckpoints) GetOutputAmountV2(inputAmount uint256.Int) (SwapResult, error) {
 	sr, err := l.Swap(inputAmount)
 	if err != nil {
 		return SwapResult{}, err
@@ -129,10 +129,10 @@ func (l *OutLadder) GetOutputAmountV2(inputAmount uint256.Int) (SwapResult, erro
 }
 
 // extend runs one more iteration of the loop with the spare input and keeps the state after it.
-func (l *OutLadder) extend() {
+func (l *SwapCheckpoints) extend() {
 	prev := l.live
 	var remaining uint256.Int
-	remaining.Sub(ladderSpare, &prev.used)
+	remaining.Sub(checkpointSpare, &prev.used)
 	if remaining.IsZero() || l.limit.Eq(&prev.sqrtPriceX96) {
 		l.ended = true
 		return
@@ -143,8 +143,8 @@ func (l *OutLadder) extend() {
 		l.err, l.ended = err, true
 		return
 	}
-	cur.used.Sub(ladderSpare, &remaining)
-	m := ladderMark{cur: cur, safeFrom: cur.used}
+	cur.used.Sub(checkpointSpare, &remaining)
+	m := swapCheckpoint{cur: cur, safeFrom: cur.used}
 	if walked {
 		// twice the run's spend over the fee's share, and a unit to spare, past the mark before
 		var spend, slack uint256.Int
@@ -290,30 +290,30 @@ func (p *Pool) iterate(zeroForOne, exactInput bool, sqrtPriceLimitX96 *uint256.I
 	return walked, nil
 }
 
-// OutQuoter is CalcAmtOut for one direction of one pool state, quoted on an OutLadder: the same results
+// AmtOutQuoter is CalcAmtOut for one direction of one pool state, quoted on an SwapCheckpoints: the same results
 // and errors, unit for unit, without walking every tick again for each amount. The simulator must not change
 // while the quoter is used; a quoter is not safe for concurrent use.
-type OutQuoter struct {
-	p      *PoolSimulator
-	ladder *OutLadder
+type AmtOutQuoter struct {
+	p           *PoolSimulator
+	checkpoints *SwapCheckpoints
 }
 
-var _ = pool.RegisterOutQuoter((*PoolSimulator).newOutQuoter)
+var _ = pool.RegisterAmtOutQuoter((*PoolSimulator).newAmtOutQuoter)
 
-// newOutQuoter is an OutQuoter of tokenIn to tokenOut on p's current state, or nil when either is not
+// newAmtOutQuoter is an AmtOutQuoter of tokenIn to tokenOut on p's current state, or nil when either is not
 // one of p's tokens.
-func (p *PoolSimulator) newOutQuoter(tokenIn, tokenOut string) pool.IOutQuoter {
+func (p *PoolSimulator) newAmtOutQuoter(tokenIn, tokenOut string) pool.IAmtOutQuoter {
 	in, out := p.GetTokenIndex(tokenIn), p.GetTokenIndex(tokenOut)
 	if in < 0 || out < 0 || in == out {
 		return nil
 	}
-	return &OutQuoter{p: p, ladder: p.V3Pool.NewOutLadder(in == 0, uint256.Int{})}
+	return &AmtOutQuoter{p: p, checkpoints: p.V3Pool.NewSwapCheckpoints(in == 0, uint256.Int{})}
 }
 
 // CalcAmtOut is p.CalcAmtOut(params) for the quoter's direction.
-func (q *OutQuoter) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
-	if (q.p.GetTokenIndex(params.TokenAmountIn.Token) == 0) != q.ladder.zeroForOne {
+func (q *AmtOutQuoter) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+	if (q.p.GetTokenIndex(params.TokenAmountIn.Token) == 0) != q.checkpoints.zeroForOne {
 		return q.p.CalcAmtOut(params) // the other direction
 	}
-	return q.p.calcAmtOut(params, uint256.Int{}, q.ladder.GetOutputAmountV2)
+	return q.p.calcAmtOut(params, uint256.Int{}, q.checkpoints.GetOutputAmountV2)
 }

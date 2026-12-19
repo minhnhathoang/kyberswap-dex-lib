@@ -94,9 +94,9 @@ func randBelow(rng *rand.Rand, n *uint256.Int) *uint256.Int {
 	return z.Mod(z, n)
 }
 
-// A ladder's quote is Swap's, field for field, in any order of amounts, on random pools; and the
+// A SwapCheckpoints quote is Swap's, field for field, in any order of amounts, on random pools; and the
 // float walk's marks were met.
-func TestOutLadderMatchesSwap(t *testing.T) {
+func TestSwapCheckpointsMatchSwap(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	var quotes, walkMarks int
 	for range 3000 {
@@ -113,7 +113,7 @@ func TestOutLadderMatchesSwap(t *testing.T) {
 					limit = target
 				}
 			}
-			l := p.NewOutLadder(zeroForOne, limit)
+			l := p.NewSwapCheckpoints(zeroForOne, limit)
 			var amounts []uint256.Int
 			for x := 1.0; x < 1e40; x *= 1.3 {
 				amounts = append(amounts, *uint256.MustFromDecimal(strconv.FormatFloat(x, 'f', 0, 64)))
@@ -150,13 +150,13 @@ func TestOutLadderMatchesSwap(t *testing.T) {
 					}
 				}
 			}
-			fresh := p.NewOutLadder(zeroForOne, limit)
+			fresh := p.NewSwapCheckpoints(zeroForOne, limit)
 			for _, a := range edges {
 				if a.BitLen() > 199 {
 					continue
 				}
 				want, werr := p.Swap(zeroForOne, a, limit)
-				for _, lad := range []*OutLadder{l, fresh} {
+				for _, lad := range []*SwapCheckpoints{l, fresh} {
 					got, gerr := lad.Swap(a)
 					require.Equal(t, werr, gerr, "edge amount %v", a.Dec())
 					require.Equal(t, want, got, "edge amount %v", a.Dec())
@@ -169,19 +169,19 @@ func TestOutLadderMatchesSwap(t *testing.T) {
 	require.Positive(t, walkMarks)
 }
 
-// The out-quoter is registered for the uniswap-v3 simulator itself, not for a type that embeds it.
+// The amount-out quoter is registered for the uniswap-v3 simulator itself, not for a type that embeds it.
 func TestOutQuoterIsRegisteredForTheV3SimulatorOnly(t *testing.T) {
 	type wrapped struct{ *PoolSimulator }
 	sim := &PoolSimulator{V3Pool: &Pool{}}
 	sim.Info.Tokens = []string{"a", "b"}
-	require.NotNil(t, pool.NewOutQuoter(sim, "a", "b"))
-	require.Nil(t, pool.NewOutQuoter(sim, "a", "c"))
-	require.Nil(t, pool.NewOutQuoter(wrapped{sim}, "a", "b"))
+	require.NotNil(t, pool.NewAmtOutQuoter(sim, "a", "b"))
+	require.Nil(t, pool.NewAmtOutQuoter(sim, "a", "c"))
+	require.Nil(t, pool.NewAmtOutQuoter(wrapped{sim}, "a", "b"))
 }
 
-// The out-quoter's CalcAmtOut is the simulator's, result and error, in either direction, on random pools
+// The amount-out quoter's CalcAmtOut is the simulator's, result and error, in either direction, on random pools
 // with reserves that some quotes exceed.
-func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
+func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	var quotes int
 	for range 400 {
@@ -206,7 +206,7 @@ func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
 			SimulatorConfig{})
 		require.NoError(t, err)
 		for _, dir := range [][2]string{{"a", "b"}, {"b", "a"}} {
-			q := pool.NewOutQuoter(sim, dir[0], dir[1])
+			q := pool.NewAmtOutQuoter(sim, dir[0], dir[1])
 			require.NotNil(t, q)
 			for range 60 {
 				in, out := dir[0], dir[1]

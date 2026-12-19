@@ -64,15 +64,15 @@ next:
 	return inv, err
 }
 
-// OutQuoter quotes amounts of one pool state as CalcAmtOut does, with the invariants of the pool's own
+// PreparedQuoter quotes amounts of one pool state as CalcAmtOut does, with the invariants of the pool's own
 // balances solved once instead of once per amount. A quote's result is CalcAmtOut's, unit for unit.
-type OutQuoter struct {
+type PreparedQuoter struct {
 	p *PoolSimulator // a copy of the pool whose swap simulators keep their invariants in a memo
 }
 
-var _ = pool.RegisterOutQuoter((*PoolSimulator).newOutQuoter)
+var _ = pool.RegisterAmtOutQuoter((*PoolSimulator).newAmtOutQuoter)
 
-func (s *PoolSimulator) newOutQuoter(_, _ string) pool.IOutQuoter {
+func (s *PoolSimulator) newAmtOutQuoter(_, _ string) pool.IAmtOutQuoter {
 	memo := &invariantMemo{}
 	p := *s
 	if s.regularSimulator != nil {
@@ -85,9 +85,9 @@ func (s *PoolSimulator) newOutQuoter(_, _ string) pool.IOutQuoter {
 		b.memo = memo
 		p.bptSimulator = &b
 	}
-	return &OutQuoter{p: &p}
+	return &PreparedQuoter{p: &p}
 }
 
-func (q *OutQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+func (q *PreparedQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
 	return q.p.CalcAmtOut(param)
 }

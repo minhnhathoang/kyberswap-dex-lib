@@ -27,9 +27,9 @@ func randomBinReserve(rng *rand.Rand) *uint256.Int {
 	return new(uint256.Int).Lsh(uint256.NewInt(uint64(1+rng.Int63n(1<<40))), uint(rng.Intn(50)))
 }
 
-// randomOutQuoterPool is a bin pool around a random active bin, with bins of Y below it and of X above,
+// randomAmtOutQuoterPool is a bin pool around a random active bin, with bins of Y below it and of X above,
 // some empty or missing, and fees, protocol fees and a hook fee drawn from rng.
-func randomOutQuoterPool(t *testing.T, rng *rand.Rand) *PoolSimulator {
+func randomAmtOutQuoterPool(t *testing.T, rng *rand.Rand) *PoolSimulator {
 	t.Helper()
 	active := uint32(1<<23) + uint32(rng.Intn(2000)) - 1000
 	var bins []Bin
@@ -87,7 +87,7 @@ func outQuoterAmounts(rng *rand.Rand) []*uint256.Int {
 	return out
 }
 
-func calcOutRecovered(q pool.IOutQuoter, p pool.CalcAmtOutParams) (r *pool.CalcAmtOutResult, err error) {
+func calcOutRecovered(q pool.IAmtOutQuoter, p pool.CalcAmtOutParams) (r *pool.CalcAmtOutResult, err error) {
 	defer func() {
 		if x := recover(); x != nil {
 			r, err = nil, fmt.Errorf("panic: %v", x)
@@ -96,18 +96,18 @@ func calcOutRecovered(q pool.IOutQuoter, p pool.CalcAmtOutParams) (r *pool.CalcA
 	return q.CalcAmtOut(p)
 }
 
-// TestOutQuoterMatchesCalcAmtOut quotes random pools through the out-quoter and through CalcAmtOut,
+// TestAmtOutQuoterMatchesCalcAmtOut quotes random pools through the amount-out quoter and through CalcAmtOut,
 // both ways: every result, reserve change and error must be the same.
-func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
+func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewSource(7))
 	var quotes, failed int
 	for range 400 {
-		p := randomOutQuoterPool(t, rng)
+		p := randomAmtOutQuoterPool(t, rng)
 		for _, pair := range [][2]string{{"x", "y"}, {"y", "x"}, {"x", "z"}} {
-			q := pool.NewOutQuoter(p, pair[0], pair[1])
+			q := pool.NewAmtOutQuoter(p, pair[0], pair[1])
 			if q == nil {
-				t.Fatal("no out-quoter")
+				t.Fatal("no amount-out quoter")
 			}
 			amts := outQuoterAmounts(rng)
 			rng.Shuffle(len(amts), func(i, j int) { amts[i], amts[j] = amts[j], amts[i] })
@@ -120,7 +120,7 @@ func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
 					failed++
 				}
 				if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(want, got) {
-					t.Fatalf("%s->%s %v: CalcAmtOut %+v, %v; out-quoter %+v, %v", pair[0], pair[1], amt, want, wantErr, got, gotErr)
+					t.Fatalf("%s->%s %v: CalcAmtOut %+v, %v; amount-out quoter %+v, %v", pair[0], pair[1], amt, want, wantErr, got, gotErr)
 				}
 			}
 		}

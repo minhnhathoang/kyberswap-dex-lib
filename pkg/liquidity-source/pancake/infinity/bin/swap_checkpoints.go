@@ -9,26 +9,26 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 )
 
-// maxOutQuoterMarks bounds the bins an out-quoter walks ahead of its quotes.
-const maxOutQuoterMarks = 1 << 12
+// maxSwapCheckpoints bounds the bins an amount-out quoter walks ahead of its quotes.
+const maxSwapCheckpoints = 1 << 12
 
-// OutQuoter quotes amounts of one pool state in one direction as CalcAmtOut does, walking the bins once
+// SwapCheckpoints quotes amounts of one pool state in one direction as CalcAmtOut does, walking the bins once
 // instead of once per amount. A swap takes all of each bin it passes but the last, and what it takes of a
 // bin it takes all of depends on the bin alone. So the walk marks where a swap stands after each bin it
 // takes all of, and a quote resumes CalcAmtOut's walk from the last mark its amount reaches, with what
 // that mark took. A quote's result is CalcAmtOut's, unit for unit; its reserve changes for the bins
 // before that mark are shared by the quotes that pass them.
-type OutQuoter struct {
+type SwapCheckpoints struct {
 	p                    *PoolSimulator
 	swapForY             bool
 	walked               bool
 	protocolFee, swapFee *uint256.Int
-	marks                []binMark // after the bins a swap takes all of, by amount taken
+	marks                []swapCheckpoint // after the bins a swap takes all of, by amount taken
 }
 
-// binMark is where a swap stands once it has taken all of the bin id and those before it: taken is the
+// swapCheckpoint is where a swap stands once it has taken all of the bin id and those before it: taken is the
 // amount in that took them.
-type binMark struct {
+type swapCheckpoint struct {
 	id                 uint32
 	taken              uint256.Int
 	amountsUnspecified uint256.Int
@@ -36,16 +36,16 @@ type binMark struct {
 	binsReserveChanges []binReserveChanges
 }
 
-var _ = pool.RegisterOutQuoter(func(p *PoolSimulator, _, _ string) pool.IOutQuoter {
-	return &OutQuoter{p: p}
+var _ = pool.RegisterAmtOutQuoter(func(p *PoolSimulator, _, _ string) pool.IAmtOutQuoter {
+	return &SwapCheckpoints{p: p}
 })
 
-func (q *OutQuoter) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+func (q *SwapCheckpoints) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
 	return q.p.calcAmtOut(params, q.swap)
 }
 
 // swap is the pool's exact-in swap, resumed from the last mark that amountIn takes all the bins of.
-func (q *OutQuoter) swap(swapForY bool, amountIn *uint256.Int) (*swapResult, error) {
+func (q *SwapCheckpoints) swap(swapForY bool, amountIn *uint256.Int) (*swapResult, error) {
 	p := q.p
 	protocolFee, swapFee, err := p.swapStart(true, swapForY, amountIn)
 	if err != nil {
@@ -74,14 +74,14 @@ func (q *OutQuoter) swap(swapForY bool, amountIn *uint256.Int) (*swapResult, err
 
 // walk swaps as much as there is through the bins, marking where the swap stands after each bin it takes
 // all of, until a bin fails or the bins run out.
-func (q *OutQuoter) walk(swapForY bool, protocolFee, swapFee *uint256.Int) {
+func (q *SwapCheckpoints) walk(swapForY bool, protocolFee, swapFee *uint256.Int) {
 	q.walked, q.swapForY = true, swapForY
 	p := q.p
 	var maxIn uint256.Int
 	maxIn.SetAllOne()
 	st := &swapState{id: p.activeId, amountsLeft: new(uint256.Int).Set(&maxIn)}
 	defer func() { _ = recover() }() // a bin that panics ends the marks; quotes past it panic as CalcAmtOut does
-	for len(q.marks) < maxOutQuoterMarks {
+	for len(q.marks) < maxSwapCheckpoints {
 		bin, err := GetBinById(p.bins, st.id)
 		if err != nil {
 			return
@@ -90,7 +90,7 @@ func (q *OutQuoter) walk(swapForY bool, protocolFee, swapFee *uint256.Int) {
 			if err = p.swapBin(true, swapForY, protocolFee, swapFee, &bin, st); err != nil {
 				return
 			}
-			m := binMark{
+			m := swapCheckpoint{
 				id:                 st.id,
 				amountsUnspecified: st.amountsUnspecified,
 				pFee:               st.pFee,

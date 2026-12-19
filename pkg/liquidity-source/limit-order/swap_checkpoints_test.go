@@ -111,9 +111,9 @@ func randomLOPool(t *testing.T, rng *rand.Rand, id int) (*PoolSimulator, []pool.
 	return p, limits
 }
 
-// TestOutQuoterMatchesCalcAmtOut quotes random pools through the out-quoter and through the pool's IPoolSim
+// TestAmtOutQuoterMatchesCalcAmtOut quotes random pools through the amount-out quoter and through the pool's IPoolSim
 // adapter, both ways and with a varied limit: every result, swap info and error must be the same.
-func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
+func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var amounts []*uint256.Int
 	for x := 1.0; x < 1e30; x *= 1.3 {
@@ -124,9 +124,9 @@ func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
 		p, limits := randomLOPool(t, rng, id)
 		sim := pool.AsIPoolSim(p)
 		for _, dir := range [][2]string{{"a", "b"}, {"b", "a"}} {
-			q := pool.NewOutQuoter(sim, dir[0], dir[1])
+			q := pool.NewAmtOutQuoter(sim, dir[0], dir[1])
 			if q == nil {
-				t.Fatal("no out-quoter")
+				t.Fatal("no amount-out quoter")
 			}
 			amts := append([]*uint256.Int{new(uint256.Int), new(uint256.Int).SetAllOne()}, amounts...)
 			for range 60 {
@@ -163,7 +163,7 @@ func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
 					t.Fatalf("pool %d %s->%s amount %v limit %T:\n got %s\nwant %s", id, in, out, a, l, g, w)
 				}
 			}
-			marked += len(q.(*OutQuoter).marks)
+			marked += len(q.(*SwapCheckpoints).marks)
 		}
 	}
 	t.Logf("%d quotes, %d of them errors", quotes, failed)

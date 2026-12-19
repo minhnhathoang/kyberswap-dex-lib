@@ -8,10 +8,10 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 )
 
-// OutQuoter quotes amounts of one pool state as CalcAmtOut does, with D of the reserves solved once
+// PreparedQuoter quotes amounts of one pool state as CalcAmtOut does, with D of the reserves solved once
 // instead of once per amount. D depends only on the reserves and A, so a quote's result is CalcAmtOut's,
 // unit for unit. While A is ramping it changes with time, so quotes then solve for D as CalcAmtOut does.
-type OutQuoter struct {
+type PreparedQuoter struct {
 	p *PoolSimulator
 	// D was solved (done): d is it, err why solving failed, or panicked that solving panicked.
 	done, panicked bool
@@ -19,11 +19,11 @@ type OutQuoter struct {
 	err            error
 }
 
-var _ = pool.RegisterOutQuoter(func(t *PoolSimulator, _, _ string) pool.IOutQuoter {
-	return &OutQuoter{p: t}
+var _ = pool.RegisterAmtOutQuoter(func(t *PoolSimulator, _, _ string) pool.IAmtOutQuoter {
+	return &PreparedQuoter{p: t}
 })
 
-func (q *OutQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+func (q *PreparedQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
 	t := q.p
 	// GetDy solves for D for two coins of the pool, after the reserves scaled and A without error; for
 	// anything else, and while A ramps, CalcAmtOut's own path. Once A stops ramping, A is FutureA from
@@ -46,7 +46,7 @@ func (q *OutQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutRes
 	return t.calcAmtOut(param, q.d)
 }
 
-func (q *OutQuoter) solve() {
+func (q *PreparedQuoter) solve() {
 	q.done, q.panicked = true, true
 	if xp, err := q.p.xp(); err == nil {
 		q.d, q.err = q.p.getDU256(xp, q.p.FutureA)

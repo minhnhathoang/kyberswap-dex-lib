@@ -11,7 +11,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 )
 
-func randomOutQuoterPool(rng *rand.Rand) *PoolSimulator {
+func randomAmtOutQuoterPool(rng *rand.Rand) *PoolSimulator {
 	active := uint32(1<<23) + uint32(rng.Intn(2000)) - 1000
 	var bins []BinU256
 	n := 1 + rng.Intn(120)
@@ -56,20 +56,20 @@ func gridAmounts() []*uint256.Int {
 	return amounts
 }
 
-// TestOutQuoterMatchesCalcAmtOut quotes random pools on both sides through an out-quoter and through
+// TestAmtOutQuoterMatchesCalcAmtOut quotes random pools on both sides through an amount-out quoter and through
 // the pool's IPoolSim adapter, at amounts on a wide grid, at random, and around every bin edge of the
 // quoter's walk, in a shuffled order, and needs equal results and errors.
-func TestOutQuoterMatchesCalcAmtOut(t *testing.T) {
+func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	quotes, edges := 0, 0
 	for i := 0; i < 1500; i++ {
-		p := randomOutQuoterPool(rng)
+		p := randomAmtOutQuoterPool(rng)
 		sim := pool.AsIPoolSim(p)
 		for _, in := range []string{"x", "y"} {
 			out := map[string]string{"x": "y", "y": "x"}[in]
-			q := pool.NewOutQuoter(sim, in, out)
+			q := pool.NewAmtOutQuoter(sim, in, out)
 			if q == nil {
-				t.Fatal("no out-quoter")
+				t.Fatal("no amount-out quoter")
 			}
 			amounts := gridAmounts()
 			for j := 0; j < 50; j++ {

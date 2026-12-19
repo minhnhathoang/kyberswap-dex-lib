@@ -8,50 +8,50 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 )
 
-// OutQuoter quotes amounts of one pool state as the pool's IPoolSim adapter does. A swap takes every bin before
+// SwapCheckpoints quotes amounts of one pool state as the pool's IPoolSim adapter does. A swap takes every bin before
 // the one it ends in whole, whatever its amount, so the quoter walks the bins once per direction,
 // keeping where a swap stands at the top of each bin's loop (swapOutFrom), and a quote goes on from
 // the last of these that its amount reaches.
-type OutQuoter struct {
-	p      *PoolSimulator
-	ladder [2]*outLadder // by swapForY
+type SwapCheckpoints struct {
+	p     *PoolSimulator
+	walks [2]*swapWalk // by swapForY
 }
 
-// outLadder is a direction's walk. marks[k] is the state at the top of the loop at its k-th bin with
+// swapWalk is a direction's walk. marks[k] is the state at the top of the loop at its k-th bin with
 // used taken in. An amount x reaches it when it takes every bin before whole and has some left at
 // each of them: x above used at every mark up to k, which is x > reach. Every amount reaches the
 // first state, which used 0. (A bin's whole amount with its fee is above 0 but for a fee above
 // 100%, which a pool's parameters would have to allow; reach keeps such a walk exact all the same.)
-type outLadder struct {
-	marks []outMark
+type swapWalk struct {
+	marks []swapCheckpoint
 	// changes are the walk's bin changes; marks[k] has the first n of them.
 	changes []binReserveChanges
 }
 
-type outMark struct {
+type swapCheckpoint struct {
 	st          swapOutState
 	used, reach uint256.Int
 	n           int
 }
 
-var _ = pool.RegisterLegacyOutQuoter(func(p *PoolSimulator, _, _ string) pool.IOutQuoter {
-	return &OutQuoter{p: p}
+var _ = pool.RegisterLegacyAmtOutQuoter(func(p *PoolSimulator, _, _ string) pool.IAmtOutQuoter {
+	return &SwapCheckpoints{p: p}
 })
 
-func (q *OutQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+func (q *SwapCheckpoints) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
 	return q.p.calcAmtOut(param, q.getSwapOut)
 }
 
-// getSwapOut is the pool's getSwapOutU256, going on from the ladder's last mark that the amount reaches.
-func (q *OutQuoter) getSwapOut(amountsInLeft *uint256.Int, swapForY bool) (*swapResult, error) {
+// getSwapOut is the pool's getSwapOutU256, going on from the walk's last mark that the amount reaches.
+func (q *SwapCheckpoints) getSwapOut(amountsInLeft *uint256.Int, swapForY bool) (*swapResult, error) {
 	side := 0
 	if swapForY {
 		side = 1
 	}
-	l := q.ladder[side]
+	l := q.walks[side]
 	if l == nil {
 		l = q.p.walkOut(swapForY)
-		q.ladder[side] = l
+		q.walks[side] = l
 	}
 	// The last mark the amount reaches.
 	k := sort.Search(len(l.marks), func(i int) bool {
@@ -67,15 +67,15 @@ func (q *OutQuoter) getSwapOut(amountsInLeft *uint256.Int, swapForY bool) (*swap
 }
 
 // walkOut walks a swap of as much as the pool takes, keeping a mark at the top of each bin's loop.
-func (p *PoolSimulator) walkOut(swapForY bool) *outLadder {
-	l := &outLadder{}
+func (p *PoolSimulator) walkOut(swapForY bool) *swapWalk {
+	l := &swapWalk{}
 	st := p.swapOutStart()
-	l.marks = append(l.marks, outMark{st: st})
+	l.marks = append(l.marks, swapCheckpoint{st: st})
 	var max uint256.Int
 	max.SetAllOne()
 	left := max
 	_, _ = p.swapOutFrom(&st, &left, swapForY, func(at *swapOutState, left *uint256.Int) bool {
-		m := outMark{st: *at, n: len(at.binsReserveChanges)}
+		m := swapCheckpoint{st: *at, n: len(at.binsReserveChanges)}
 		m.st.binsReserveChanges = nil
 		m.used.Sub(&max, left)
 		m.reach = m.used

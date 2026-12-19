@@ -9,27 +9,27 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 )
 
-// OutQuoter quotes amounts of one pool state as the pool's IPoolSim adapter does. The fee is the snapshot's, so a
+// SwapCheckpoints quotes amounts of one pool state as the pool's IPoolSim adapter does. The fee is the snapshot's, so a
 // swap takes every step of its loop before the one it ends in whole, whatever its amount: the quoter
 // walks the loop once per direction, as far as the amounts asked for reach, keeping where a swap
 // stands at the top of each loop (swapFrom), and a quote goes on from the last of these that its
 // amount reaches.
-type OutQuoter struct {
-	p      *PoolSimulator
-	ladder [2]*outLadder // by zeroToOne
+type SwapCheckpoints struct {
+	p     *PoolSimulator
+	walks [2]*swapWalk // by zeroToOne
 }
 
-// outLadder is a direction's walk. marks[k] is the state at the top of its k-th loop with used taken
+// swapWalk is a direction's walk. marks[k] is the state at the top of its k-th loop with used taken
 // in; an amount x reaches it when it takes each step before whole and has some left after each,
 // which is x > used, and every amount reaches the first state, which used 0.
-type outLadder struct {
+type swapWalk struct {
 	limit v3Utils.Uint160
-	marks []outMark
+	marks []swapCheckpoint
 	// ended says the walk stopped by itself: no mark comes after the last.
 	ended bool
 }
 
-type outMark struct {
+type swapCheckpoint struct {
 	st   swapState
 	used uint256.Int
 }
@@ -38,15 +38,15 @@ type outMark struct {
 // for any pool, and small enough for the step math.
 var walkIn = new(uint256.Int).Lsh(uint256.NewInt(1), 200)
 
-var _ = pool.RegisterLegacyOutQuoter(func(p *PoolSimulator, _, _ string) pool.IOutQuoter {
-	return &OutQuoter{p: p}
+var _ = pool.RegisterLegacyAmtOutQuoter(func(p *PoolSimulator, _, _ string) pool.IAmtOutQuoter {
+	return &SwapCheckpoints{p: p}
 })
 
-func (q *OutQuoter) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
+func (q *SwapCheckpoints) CalcAmtOut(param pool.CalcAmtOutParams) (*pool.CalcAmtOutResult, error) {
 	return q.p.calcAmtOut(param, q.swap)
 }
 
-func (q *OutQuoter) swap(zeroToOne bool, amountRequired *v3Utils.Int256, limitSqrtPrice *v3Utils.Uint160) (
+func (q *SwapCheckpoints) swap(zeroToOne bool, amountRequired *v3Utils.Int256, limitSqrtPrice *v3Utils.Uint160) (
 	*SwapResult, error) {
 	side := 0
 	if zeroToOne {
@@ -55,14 +55,14 @@ func (q *OutQuoter) swap(zeroToOne bool, amountRequired *v3Utils.Int256, limitSq
 	if amountRequired.Sign() <= 0 {
 		return q.p._calculateSwapAndLock(zeroToOne, amountRequired, limitSqrtPrice)
 	}
-	l := q.ladder[side]
+	l := q.walks[side]
 	if l == nil {
 		st, err := q.p.swapStart(zeroToOne, (*v3Utils.Int256)(walkIn), limitSqrtPrice)
 		if err != nil {
 			return q.p._calculateSwapAndLock(zeroToOne, amountRequired, limitSqrtPrice)
 		}
-		l = &outLadder{limit: *limitSqrtPrice, marks: []outMark{{st: st}}}
-		q.ladder[side] = l
+		l = &swapWalk{limit: *limitSqrtPrice, marks: []swapCheckpoint{{st: st}}}
+		q.walks[side] = l
 	}
 	if l.limit != *limitSqrtPrice {
 		return q.p._calculateSwapAndLock(zeroToOne, amountRequired, limitSqrtPrice)
@@ -81,7 +81,7 @@ func (q *OutQuoter) swap(zeroToOne bool, amountRequired *v3Utils.Int256, limitSq
 }
 
 // extend walks l on until a mark has used at least x or the walk ends.
-func (p *PoolSimulator) extend(l *outLadder, zeroToOne bool, x *uint256.Int) {
+func (p *PoolSimulator) extend(l *swapWalk, zeroToOne bool, x *uint256.Int) {
 	last := &l.marks[len(l.marks)-1]
 	if l.ended || last.used.Cmp(x) >= 0 {
 		return
@@ -93,7 +93,7 @@ func (p *PoolSimulator) extend(l *outLadder, zeroToOne bool, x *uint256.Int) {
 		if at.loops == loops { // the state the walk went on from
 			return true
 		}
-		m := outMark{st: *at}
+		m := swapCheckpoint{st: *at}
 		m.st.currentLiquidity = at.currentLiquidity.Clone()
 		m.used.Sub(walkIn, (*uint256.Int)(&at.cache.amountRequired))
 		l.marks = append(l.marks, m)
