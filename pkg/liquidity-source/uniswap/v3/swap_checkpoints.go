@@ -2,6 +2,7 @@ package uniswapv3
 
 import (
 	"sort"
+	"sync"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 
@@ -63,7 +64,11 @@ var checkpointSpare = new(uint256.Int).Lsh(uint256.NewInt(1), 200)
 // NewSwapCheckpoints makes exact-input checkpoints for zeroForOne swaps on p's current state, to the price limit
 // sqrtPriceLimitX96 (zero: the end of the price range, as Swap).
 func (p *Pool) NewSwapCheckpoints(zeroForOne bool, sqrtPriceLimitX96 uint256.Int) *SwapCheckpoints {
-	l := &SwapCheckpoints{p: p, zeroForOne: zeroForOne, limitGiven: !sqrtPriceLimitX96.IsZero(), runs: wordRuns{}}
+	l, _ := checkpointsPool.Get().(*SwapCheckpoints)
+	if l == nil {
+		l = &SwapCheckpoints{runs: wordRuns{}}
+	}
+	l.p, l.zeroForOne, l.limitGiven = p, zeroForOne, !sqrtPriceLimitX96.IsZero()
 	if sqrtPriceLimitX96.IsZero() {
 		if zeroForOne {
 			sqrtPriceLimitX96 = *MinSqrtRatioU256P1
@@ -73,11 +78,31 @@ func (p *Pool) NewSwapCheckpoints(zeroForOne bool, sqrtPriceLimitX96 uint256.Int
 	}
 	l.limit = sqrtPriceLimitX96
 	l.live = swapCursor{sqrtPriceX96: p.SqrtRatioX96, tick: p.TickCurrent, liquidity: p.Liquidity}
-	l.marks = []swapCheckpoint{{cur: l.live}}
+	l.marks = append(l.marks[:0], swapCheckpoint{cur: l.live})
 	if len(p.Ticks) == 0 {
 		l.ended = true
 	}
 	return l
+}
+
+// checkpointsPool keeps released checkpoints, so new ones reuse their marks and runs: a search builds and drops
+// checkpoints for many pool states, and growing their marks again each time is most of what they allocate.
+var checkpointsPool sync.Pool
+
+// maxPooledMarks bounds the marks a pooled checkpoints keeps, so one deep walk does not pin its memory.
+const maxPooledMarks = 1 << 12
+
+// Release hands l's memory back for later checkpoints. l must not be used after.
+func (l *SwapCheckpoints) Release() {
+	if l == nil {
+		return
+	}
+	if cap(l.marks) > maxPooledMarks {
+		return
+	}
+	l.runs.release()
+	*l = SwapCheckpoints{marks: l.marks[:0], runs: l.runs}
+	checkpointsPool.Put(l)
 }
 
 // Swap is p.Swap(zeroForOne, amountIn, limit) for an exact input amountIn (not negative).
@@ -310,6 +335,12 @@ func (p *PoolSimulator) newAmtOutQuoter(tokenIn, tokenOut string) pool.IAmtOutQu
 		return nil
 	}
 	return &AmtOutQuoter{p: p, checkpoints: p.V3Pool.NewSwapCheckpoints(in == 0, uint256.Int{})}
+}
+
+// Release hands the quoter's checkpoints back for later quoters. q must not be used after.
+func (q *AmtOutQuoter) Release() {
+	q.checkpoints.Release()
+	q.checkpoints, q.p = nil, nil
 }
 
 // CalcAmtOut is p.CalcAmtOut(params) for the quoter's direction.

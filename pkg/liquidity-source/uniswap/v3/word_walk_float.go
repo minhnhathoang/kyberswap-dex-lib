@@ -2,6 +2,7 @@ package uniswapv3
 
 import (
 	"math"
+	"sync"
 
 	"github.com/holiman/uint256"
 )
@@ -274,8 +275,23 @@ func (runs wordRuns) get(exactInput bool, edge, n int, liquidity, sqrtPrice *uin
 	key := wordRunKey{edge: edge, n: n, liquidity: *liquidity, sqrtPrice: *sqrtPrice}
 	run := runs[key]
 	if run == nil {
-		run = &wordRun{cur: splitFloat(sqrtPrice)}
+		if run, _ = wordRunPool.Get().(*wordRun); run == nil {
+			run = &wordRun{}
+		}
+		run.cur = splitFloat(sqrtPrice)
 		runs[key] = run
 	}
 	return run
+}
+
+// wordRunPool keeps released runs, for their slices.
+var wordRunPool sync.Pool
+
+// release empties runs, handing its runs back for later walks.
+func (runs wordRuns) release() {
+	for _, run := range runs {
+		*run = wordRun{pre: run.pre[:0], in: run.in[:0], out: run.out[:0]}
+		wordRunPool.Put(run)
+	}
+	clear(runs)
 }

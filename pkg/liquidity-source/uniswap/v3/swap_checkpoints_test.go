@@ -166,6 +166,9 @@ func TestSwapCheckpointsMatchSwap(t *testing.T) {
 					quotes++
 				}
 			}
+			// released checkpoints go back to the pool: the next pool's checkpoints reuse their marks and runs
+			l.Release()
+			fresh.Release()
 		}
 	}
 	t.Logf("%d quotes, %d float-walk marks, %d words kept", quotes, walkMarks, keptWords)
@@ -197,6 +200,7 @@ func TestSwapCheckpointsKeptWordsMatchSwap(t *testing.T) {
 				for _, run := range l.runs {
 					kept += len(run.pre)
 				}
+				l.Release()
 			}
 		}
 	}

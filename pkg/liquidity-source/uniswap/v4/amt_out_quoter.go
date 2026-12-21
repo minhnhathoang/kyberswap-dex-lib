@@ -39,10 +39,24 @@ func (q *AmtOutQuoter) inner(sim *uniswapv3.PoolSimulator, param pool.CalcAmtOut
 	}
 	if q.q == nil || q.in != param.TokenAmountIn.Token || q.out != param.TokenOut {
 		q.in, q.out = param.TokenAmountIn.Token, param.TokenOut
+		release(q.q)
 		q.q = pool.NewAmtOutQuoter(sim, q.in, q.out)
 	}
 	if q.q == nil {
 		return sim.CalcAmtOut(param)
 	}
 	return q.q.CalcAmtOut(param)
+}
+
+// Release hands the v3 quoter's memory back for later quoters. q must not be used after.
+func (q *AmtOutQuoter) Release() {
+	release(q.q)
+	q.q, q.p = nil, nil
+}
+
+// release releases q if it can be released.
+func release(q pool.IAmtOutQuoter) {
+	if r, ok := q.(interface{ Release() }); ok {
+		r.Release()
+	}
 }
