@@ -39,13 +39,30 @@ func (q *AmtOutQuoter) inner(sim *uniswapv3.PoolSimulator, param pool.CalcAmtOut
 	}
 	if q.q == nil || q.in != param.TokenAmountIn.Token || q.out != param.TokenOut {
 		q.in, q.out = param.TokenAmountIn.Token, param.TokenOut
-		release(q.q)
-		q.q = pool.NewAmtOutQuoter(sim, q.in, q.out)
+		if r, ok := q.q.(interface {
+			Reset(pool.IPoolSim, string, string) bool
+		}); !ok || !r.Reset(sim, q.in, q.out) {
+			release(q.q)
+			q.q = pool.NewAmtOutQuoter(sim, q.in, q.out)
+		}
 	}
 	if q.q == nil {
 		return sim.CalcAmtOut(param)
 	}
 	return q.q.CalcAmtOut(param)
+}
+
+// Reset makes q a quoter on sim's current state, keeping its v3 quoter's memory: for a caller that drops quoters
+// and builds new ones for the same pool type. It returns false, and leaves q as it was, when sim is not of q's
+// pool type or has no v3 pool.
+func (q *AmtOutQuoter) Reset(sim pool.IPoolSim, _, _ string) bool {
+	p, ok := sim.(*PoolSimulator)
+	if !ok || p == nil || p.PoolSimulator == nil {
+		return false
+	}
+	q.p = p
+	q.in, q.out = "", "" // the v3 quoter is reset for p's v3 pool on the next quote
+	return true
 }
 
 // Release hands the v3 quoter's memory back for later quoters. q must not be used after.

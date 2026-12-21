@@ -109,12 +109,18 @@ func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewSource(5))
 	var quotes, failed int
+	var reused *AmtOutQuoter // reset to each state in turn, keeping its v3 quoter's memory
 	for range 150 {
 		p := randomAmtOutQuoterPool(t, rng)
 		a, b := p.Info.Tokens[0], p.Info.Tokens[1]
 		for _, dir := range [][2]string{{a, b}, {b, a}} {
 			q := pool.NewAmtOutQuoter(p, dir[0], dir[1])
 			require.NotNil(t, q)
+			if reused == nil {
+				reused = pool.NewAmtOutQuoter(p, dir[0], dir[1]).(*AmtOutQuoter)
+			} else {
+				require.True(t, reused.Reset(p, dir[0], dir[1]))
+			}
 			for range 80 {
 				in, out := dir[0], dir[1]
 				if rng.Intn(8) == 0 {
@@ -124,14 +130,16 @@ func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 				amt.Rsh(&amt, uint(256-rng.Intn(110)))
 				param := pool.CalcAmtOutParams{TokenAmountIn: pool.TokenAmt{Token: in, Amount: amt}, TokenOut: out}
 				want, wantErr := calcOutRecovered(p, param)
-				got, gotErr := calcOutRecovered(q, param)
 				quotes++
 				if wantErr != nil {
 					failed++
 				}
-				if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(want, got) {
-					t.Fatalf("%s %s->%s: CalcAmtOut %+v, %v; amount-out quoter %+v, %v", amt.Dec(), in, out, want, wantErr,
-						got, gotErr)
+				for _, q := range []pool.IAmtOutQuoter{q, reused} {
+					got, gotErr := calcOutRecovered(q, param)
+					if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !reflect.DeepEqual(want, got) {
+						t.Fatalf("%s %s->%s: CalcAmtOut %+v, %v; amount-out quoter %+v, %v", amt.Dec(), in, out, want,
+							wantErr, got, gotErr)
+					}
 				}
 			}
 		}

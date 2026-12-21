@@ -216,6 +216,10 @@ func TestOutQuoterIsRegisteredForTheV3SimulatorOnly(t *testing.T) {
 	require.NotNil(t, pool.NewAmtOutQuoter(sim, "a", "b"))
 	require.Nil(t, pool.NewAmtOutQuoter(sim, "a", "c"))
 	require.Nil(t, pool.NewAmtOutQuoter(wrapped{sim}, "a", "b"))
+	q := pool.NewAmtOutQuoter(sim, "a", "b").(*AmtOutQuoter)
+	require.False(t, q.Reset(sim, "a", "c"))
+	require.False(t, q.Reset(wrapped{sim}, "a", "b"))
+	require.True(t, q.Reset(sim, "b", "a"))
 }
 
 // The amount-out quoter's CalcAmtOut is the simulator's, result and error, in either direction, on random pools
@@ -223,6 +227,7 @@ func TestOutQuoterIsRegisteredForTheV3SimulatorOnly(t *testing.T) {
 func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	var quotes int
+	var reused *AmtOutQuoter // reset to each pool and direction in turn, keeping its checkpoints' memory
 	for range 400 {
 		p := randomLadderPool(t, rng)
 		if p == nil {
@@ -247,6 +252,11 @@ func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 		for _, dir := range [][2]string{{"a", "b"}, {"b", "a"}} {
 			q := pool.NewAmtOutQuoter(sim, dir[0], dir[1])
 			require.NotNil(t, q)
+			if reused == nil {
+				reused = pool.NewAmtOutQuoter(sim, dir[0], dir[1]).(*AmtOutQuoter)
+			} else {
+				require.True(t, reused.Reset(sim, dir[0], dir[1]))
+			}
 			for range 60 {
 				in, out := dir[0], dir[1]
 				if rng.Intn(8) == 0 { // the other direction, on the same quoter
@@ -256,10 +266,12 @@ func TestAmtOutQuoterMatchesCalcAmtOut(t *testing.T) {
 					Amount: *randBelow(rng, new(uint256.Int).Lsh(uint256.NewInt(1), uint(1+rng.Intn(130))))},
 					TokenOut: out}
 				want, werr := sim.CalcAmtOut(params)
-				got, gerr := q.CalcAmtOut(params)
-				require.Equal(t, werr, gerr)
-				require.Equal(t, want, got)
-				quotes++
+				for _, q := range []pool.IAmtOutQuoter{q, reused} {
+					got, gerr := q.CalcAmtOut(params)
+					require.Equal(t, werr, gerr)
+					require.Equal(t, want, got)
+					quotes++
+				}
 			}
 		}
 	}

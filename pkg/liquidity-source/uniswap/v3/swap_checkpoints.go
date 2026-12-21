@@ -68,7 +68,22 @@ func (p *Pool) NewSwapCheckpoints(zeroForOne bool, sqrtPriceLimitX96 uint256.Int
 	if l == nil {
 		l = &SwapCheckpoints{runs: wordRuns{}}
 	}
-	l.p, l.zeroForOne, l.limitGiven = p, zeroForOne, !sqrtPriceLimitX96.IsZero()
+	l.reset(p, zeroForOne, sqrtPriceLimitX96)
+	return l
+}
+
+// reset makes l checkpoints for zeroForOne swaps on p's current state, keeping the memory of its marks and runs.
+func (l *SwapCheckpoints) reset(p *Pool, zeroForOne bool, sqrtPriceLimitX96 uint256.Int) {
+	l.runs.release()
+	marks := l.marks[:0]
+	if cap(marks) > maxPooledMarks {
+		marks = nil // one deep walk does not pin its memory
+	}
+	*l = SwapCheckpoints{p: p, zeroForOne: zeroForOne, limitGiven: !sqrtPriceLimitX96.IsZero(), marks: marks,
+		runs: l.runs}
+	if l.runs == nil {
+		l.runs = wordRuns{}
+	}
 	if sqrtPriceLimitX96.IsZero() {
 		if zeroForOne {
 			sqrtPriceLimitX96 = *MinSqrtRatioU256P1
@@ -78,11 +93,10 @@ func (p *Pool) NewSwapCheckpoints(zeroForOne bool, sqrtPriceLimitX96 uint256.Int
 	}
 	l.limit = sqrtPriceLimitX96
 	l.live = swapCursor{sqrtPriceX96: p.SqrtRatioX96, tick: p.TickCurrent, liquidity: p.Liquidity}
-	l.marks = append(l.marks[:0], swapCheckpoint{cur: l.live})
+	l.marks = append(l.marks, swapCheckpoint{cur: l.live})
 	if len(p.Ticks) == 0 {
 		l.ended = true
 	}
-	return l
 }
 
 // checkpointsPool keeps released checkpoints, so new ones reuse their marks and runs: a search builds and drops
@@ -335,6 +349,27 @@ func (p *PoolSimulator) newAmtOutQuoter(tokenIn, tokenOut string) pool.IAmtOutQu
 		return nil
 	}
 	return &AmtOutQuoter{p: p, checkpoints: p.V3Pool.NewSwapCheckpoints(in == 0, uint256.Int{})}
+}
+
+// Reset makes q a quoter of tokenIn to tokenOut on sim's current state, keeping the memory of its checkpoints, as
+// NewAmtOutQuoter would make one: for a caller that drops quoters and builds new ones for the same pool type. It
+// returns false, and leaves q as it was, when sim is not a v3 simulator or either token is not one of its tokens.
+func (q *AmtOutQuoter) Reset(sim pool.IPoolSim, tokenIn, tokenOut string) bool {
+	p, ok := sim.(*PoolSimulator)
+	if !ok || p == nil {
+		return false
+	}
+	in, out := p.GetTokenIndex(tokenIn), p.GetTokenIndex(tokenOut)
+	if in < 0 || out < 0 || in == out {
+		return false
+	}
+	q.p = p
+	if q.checkpoints == nil {
+		q.checkpoints = p.V3Pool.NewSwapCheckpoints(in == 0, uint256.Int{})
+	} else {
+		q.checkpoints.reset(p.V3Pool, in == 0, uint256.Int{})
+	}
+	return true
 }
 
 // Release hands the quoter's checkpoints back for later quoters. q must not be used after.
