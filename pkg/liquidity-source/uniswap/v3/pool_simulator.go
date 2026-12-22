@@ -236,6 +236,13 @@ func (p *PoolSimulator) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtO
 // "no limit". It runs the same checks in the same order as CalcAmountOutWithPriceLimit.
 func (p *PoolSimulator) CalcAmtOutWithPriceLimit(params pool.CalcAmtOutParams,
 	sqrtPriceLimitX96 uint256.Int) (*pool.CalcAmtOutResult, error) {
+	return p.calcAmtOut(params, sqrtPriceLimitX96, nil)
+}
+
+// calcAmtOut is CalcAmtOutWithPriceLimit, swapping with output when it is given (an AmtOutQuoter's checkpoints,
+// for the zero limit) instead of the pool's own GetOutputAmountV2.
+func (p *PoolSimulator) calcAmtOut(params pool.CalcAmtOutParams, sqrtPriceLimitX96 uint256.Int,
+	output func(uint256.Int) (SwapResult, error)) (*pool.CalcAmtOutResult, error) {
 	tokenAmountIn, tokenOut := params.TokenAmountIn, params.TokenOut
 	tokenIn := tokenAmountIn.Token
 	tokenInIndex, tokenOutIndex := p.GetTokenIndex(tokenIn), p.GetTokenIndex(tokenOut)
@@ -248,7 +255,13 @@ func (p *PoolSimulator) CalcAmtOutWithPriceLimit(params pool.CalcAmtOutParams,
 	}
 
 	zeroForOne := tokenInIndex == 0
-	result, err := p.V3Pool.GetOutputAmountV2(zeroForOne, tokenAmountIn.Amount, sqrtPriceLimitX96)
+	var result SwapResult
+	var err error
+	if output != nil {
+		result, err = output(tokenAmountIn.Amount)
+	} else {
+		result, err = p.V3Pool.GetOutputAmountV2(zeroForOne, tokenAmountIn.Amount, sqrtPriceLimitX96)
+	}
 	if err != nil {
 		return nil, err
 	} else if !p.allowEmptyTicks && result.AmountCalculated.Sign() <= 0 {
@@ -263,7 +276,6 @@ func (p *PoolSimulator) CalcAmtOutWithPriceLimit(params pool.CalcAmtOutParams,
 	b := &calcAmtOutBacking{remainingIn: result.RemainingAmountIn, sqrtPrice: result.SqrtRatioX96}
 	b.out = pool.TokenAmt{Token: tokenOut, Amount: result.AmountCalculated}
 	b.remaining = pool.TokenAmt{Token: tokenIn, Amount: b.remainingIn}
-	b.fee = pool.TokenAmt{Token: tokenIn}
 	b.res = pool.CalcAmtOutResult{
 		TokenAmountOut:         &b.out,
 		RemainingTokenAmountIn: &b.remaining,
@@ -281,7 +293,7 @@ func (p *PoolSimulator) CalcAmtOutWithPriceLimit(params pool.CalcAmtOutParams,
 // calcAmtOutBacking holds everything a CalcAmtOut result points to, with uint256 amounts held by value.
 type calcAmtOutBacking struct {
 	res                    pool.CalcAmtOutResult
-	out, remaining, fee    pool.TokenAmt
+	out, remaining         pool.TokenAmt
 	remainingIn, sqrtPrice uint256.Int // SwapInfo points here
 }
 
