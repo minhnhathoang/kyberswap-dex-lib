@@ -365,12 +365,13 @@ func TestPoolResetForTheLensIsNotBuilt(t *testing.T) {
 }
 
 // TestGasByExchange pins the gas model chosen by the pool's exchange: aero-cl (Aerodrome Slipstream with
-// the dynamic fee hook) has its own constants, every other exchange keeps defaultGas.
+// the dynamic fee hook) has its own constants, every other exchange takes its pool type's model (the
+// fixture is a uniswapv3 pool), see TestCrossingGasByPoolType.
 func TestGasByExchange(t *testing.T) {
 	t.Parallel()
 
 	aeroCLGas := Gas{BaseGas: 310000, CrossInitTickGas: 75000, CrossEmptyWordGas: CrossEmptyWordGas}
-	defGas := Gas{BaseGas: 109334, CrossInitTickGas: 21492, CrossEmptyWordGas: CrossEmptyWordGas}
+	defGas := Gas{BaseGas: 109334, CrossInitTickGas: 29500, CrossEmptyWordGas: 6100}
 
 	tests := []struct {
 		name     string

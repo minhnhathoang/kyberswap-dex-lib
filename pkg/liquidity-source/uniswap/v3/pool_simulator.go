@@ -139,7 +139,7 @@ func NewPoolSimulatorWithExtra(entityPool entity.Pool,
 			BlockNumber: entityPool.BlockNumber,
 		},
 		V3Pool:             v3Pool,
-		Gas:                gasForExchange(entityPool.Exchange),
+		Gas:                gasFor(entityPool.Exchange, entityPool.Type),
 		tickMin:            tickMin,
 		tickMax:            tickMax,
 		allowEmptyTicks:    cfg.AllowEmptyTicks,
@@ -210,8 +210,7 @@ func (p *PoolSimulator) CalcAmtInWithPriceLimit(params pool.CalcAmtInParams,
 	b.res = pool.CalcAmtInResult{
 		TokenAmountIn:           &b.in,
 		RemainingTokenAmountOut: &b.remaining,
-		Gas: p.Gas.BaseGas + p.Gas.CrossInitTickGas*int64(result.CrossInitTickLoops) +
-			p.Gas.CrossEmptyWordGas*int64(result.CrossEmptyWordLoops),
+		Gas:                     p.Gas.Of(result.CrossInitTickLoops, result.CrossEmptyWordLoops),
 		SwapInfo: SwapInfo{
 			NextStateSqrtRatioX96: &b.sqrtPrice,
 			NextStateLiquidity:    next.Liquidity,
@@ -268,8 +267,7 @@ func (p *PoolSimulator) CalcAmtOutWithPriceLimit(params pool.CalcAmtOutParams,
 	b.res = pool.CalcAmtOutResult{
 		TokenAmountOut:         &b.out,
 		RemainingTokenAmountIn: &b.remaining,
-		Gas: p.Gas.BaseGas + p.Gas.CrossInitTickGas*int64(result.CrossInitTickLoops) +
-			p.Gas.CrossEmptyWordGas*int64(result.CrossEmptyWordLoops),
+		Gas:                    p.Gas.Of(result.CrossInitTickLoops, result.CrossEmptyWordLoops),
 		SwapInfo: SwapInfo{
 			RemainingAmountIn:     &b.remainingIn,
 			NextStateSqrtRatioX96: &b.sqrtPrice,

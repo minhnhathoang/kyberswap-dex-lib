@@ -47,6 +47,9 @@ const (
 // input on per-word rounding was priced as though it crossed no ticks and did no work. Ekubo's
 // independently derived GasTickSpacingCrossed is 2507 for the same operation, which is the closest
 // cross-check available in this repository.
+//
+// It is the estimate defaultGas and the wrappers built on this package (uniswap v4, pancake infinity
+// CL, machima) still use; the pool types in gasByDexType carry a measured value instead.
 const CrossEmptyWordGas = 2500
 
 var (
@@ -63,6 +66,27 @@ var (
 		valueobject.ExchangeAeroCL: {BaseGas: 310000, CrossInitTickGas: 75000, CrossEmptyWordGas: CrossEmptyWordGas},
 	}
 
+	// gasByDexType prices each crossed initialized tick and each walked empty tick-bitmap word by pool type,
+	// fitted on call traces of Base swaps: the pool's own gas (proxy included, token transfers and the
+	// callback excluded) against the tick structs and bitmap words the swap read on-chain.
+	//
+	// A crossed tick reads its Tick.Info (a cold SLOAD per slot) and writes the fee-growth and oracle
+	// slots back, on top of the step math. Uniswap V3's Tick.Info has 4 slots; Pancake V3 adds an external
+	// crossLmTick call to its LM pool per crossed tick; Slipstream's Tick.Info has 6 slots (staked
+	// liquidity, reward growth) and calls its gauge per crossed tick. A walked word is a cold SLOAD of the
+	// word plus one swap step. Solidly V3's per-tick cost is not measured, so it keeps the default.
+	// Pool types not listed (ramses-v2, nuri-v2) keep defaultGas.
+	//
+	// The model follows entity.Pool.Type. Since the forks were merged into this package, the factory
+	// and lister stamp every new pool DexTypeUniswapV3, whatever its fork, so a pool found since then
+	// takes the uniswapv3 model; only pools found before the merge carry their fork's type.
+	gasByDexType = map[string]Gas{
+		DexTypeUniswapV3:  {BaseGas: 109334, CrossInitTickGas: 29500, CrossEmptyWordGas: 6100},
+		DexTypePancakeV3:  {BaseGas: 109334, CrossInitTickGas: 31200, CrossEmptyWordGas: 7600},
+		DexTypeSlipstream: {BaseGas: 109334, CrossInitTickGas: 38200, CrossEmptyWordGas: 8900},
+		DexTypeSolidlyV3:  {BaseGas: 109334, CrossInitTickGas: 21492, CrossEmptyWordGas: 7000},
+	}
+
 	ErrOverflow            = errors.New("bigInt overflow int/uint256")
 	ErrInvalidFeeTier      = errors.New("invalid feeTier")
 	ErrTickNil             = errors.WithMessage(pool.ErrUnsupported, "tick is nil")
@@ -77,9 +101,12 @@ var (
 	ErrMalformedLog = errors.New("malformed event log")
 )
 
-// gasForExchange returns the gas model of an exchange: its override in gasByExchange, else defaultGas.
-func gasForExchange(exchange string) Gas {
+// gasFor returns the gas model of a pool: its exchange's override in gasByExchange, else its pool
+// type's model in gasByDexType, else defaultGas.
+func gasFor(exchange, dexType string) Gas {
 	if g, ok := gasByExchange[exchange]; ok {
+		return g
+	} else if g, ok = gasByDexType[dexType]; ok {
 		return g
 	}
 	return defaultGas
