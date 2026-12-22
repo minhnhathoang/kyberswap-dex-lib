@@ -23,6 +23,12 @@ type Gas struct {
 	CrossEmptyWordGas int64
 }
 
+// Of returns the gas of a swap that crossed crossedTicks initialized ticks and walked emptyWords
+// tick-bitmap words without crossing one.
+func (g Gas) Of(crossedTicks, emptyWords int) int64 {
+	return g.BaseGas + g.CrossInitTickGas*int64(crossedTicks) + g.CrossEmptyWordGas*int64(emptyWords)
+}
+
 type SwapInfo struct {
 	RemainingAmountIn     *uint256.Int `json:"rAI,omitempty"`
 	NextStateSqrtRatioX96 *uint256.Int `json:"nSqrtRx96"`
