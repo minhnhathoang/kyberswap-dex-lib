@@ -70,6 +70,7 @@ import (
 	pkg_liquiditysource_dodo_dsp "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/dodo/dsp"
 	pkg_liquiditysource_dodo_dvm "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/dodo/dvm"
 	pkg_liquiditysource_doppleramm "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/doppler-amm"
+	pkg_liquiditysource_efficientprop "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/efficient-prop"
 	pkg_liquiditysource_efraprop "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/efra-prop"
 	pkg_liquiditysource_ekubo "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/ekubo"
 	pkg_liquiditysource_ekubo_v3 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/ekubo/v3"
@@ -243,6 +244,7 @@ import (
 	pkg_liquiditysource_uniswap_v4_hooks_few_hook "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/few/hook"
 	pkg_liquiditysource_uniswap_v4_hooks_flaunch "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/flaunch"
 	pkg_liquiditysource_uniswap_v4_hooks_gluehook "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/gluehook"
+	pkg_liquiditysource_uniswap_v4_hooks_hermes "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/hermes"
 	pkg_liquiditysource_uniswap_v4_hooks_hyfiprop "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/hyfiprop"
 	pkg_liquiditysource_uniswap_v4_hooks_idle "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/idle"
 	pkg_liquiditysource_uniswap_v4_hooks_inverse "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/inverse"
@@ -258,6 +260,7 @@ import (
 	pkg_liquiditysource_uniswap_v4_hooks_onetoken "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/onetoken"
 	pkg_liquiditysource_uniswap_v4_hooks_ozlimitorder "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/oz-limit-order"
 	pkg_liquiditysource_uniswap_v4_hooks_ponsv2 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/pons-v2"
+	pkg_liquiditysource_uniswap_v4_hooks_poseidon "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/poseidon"
 	pkg_liquiditysource_uniswap_v4_hooks_premium "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/premium"
 	pkg_liquiditysource_uniswap_v4_hooks_reafund "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/reafund"
 	pkg_liquiditysource_uniswap_v4_hooks_renzo "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v4/hooks/renzo"
@@ -396,6 +399,7 @@ var registeredTypes = []any{
 	&pkg_liquiditysource_dodo_dsp.PoolSimulator{},
 	&pkg_liquiditysource_dodo_dvm.PoolSimulator{},
 	&pkg_liquiditysource_doppleramm.PoolSimulator{},
+	&pkg_liquiditysource_efficientprop.PoolSimulator{},
 	&pkg_liquiditysource_efraprop.PoolSimulator{},
 	&pkg_liquiditysource_ekubo.PoolSimulator{},
 	&pkg_liquiditysource_ekubo_v3.PoolSimulator{},
@@ -569,6 +573,7 @@ var registeredTypes = []any{
 	&pkg_liquiditysource_uniswap_v4_hooks_few_hook.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_flaunch.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_gluehook.Hook{},
+	&pkg_liquiditysource_uniswap_v4_hooks_hermes.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_hyfiprop.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_idle.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_inverse.Hook{},
@@ -584,6 +589,7 @@ var registeredTypes = []any{
 	&pkg_liquiditysource_uniswap_v4_hooks_onetoken.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_ozlimitorder.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_ponsv2.Hook{},
+	&pkg_liquiditysource_uniswap_v4_hooks_poseidon.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_premium.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_reafund.Hook{},
 	&pkg_liquiditysource_uniswap_v4_hooks_renzo.Hook{},
