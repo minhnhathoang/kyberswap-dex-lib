@@ -1,17 +1,14 @@
 package biconomyprop
 
 import (
-	"math/big"
 	"slices"
 	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
-	bignum "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // PoolSimulator ports PropAMMVenue's merge: the best next level across all makers is taken first,
@@ -82,14 +79,7 @@ func NewPoolSimulator(ep entity.Pool) (*PoolSimulator, error) {
 	}
 
 	return &PoolSimulator{
-		Pool: pool.Pool{Info: pool.PoolInfo{
-			Address:     ep.Address,
-			Exchange:    ep.Exchange,
-			Type:        ep.Type,
-			Tokens:      lo.Map(ep.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-			Reserves:    lo.Map(ep.Reserves, func(s string, _ int) *big.Int { return bignum.NewBig(s) }),
-			BlockNumber: ep.BlockNumber,
-		}},
+		Pool:        pool.Pool{Info: pool.InfoFromEntity(&ep)},
 		staticExtra: staticExtra,
 		members:     extra.Members,
 		feeBps:      extra.FeeBps,

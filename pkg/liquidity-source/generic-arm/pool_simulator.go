@@ -13,7 +13,6 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 type PoolSimulator struct {
@@ -41,14 +40,7 @@ func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
 		return nil, err
 	}
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      lo.Map(p.Tokens, func(item *entity.PoolToken, index int) string { return item.Address }),
-			Reserves:    lo.Map(p.Reserves, func(item string, index int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: p.BlockNumber,
-		},
+		Info:                   pool.InfoFromEntity(&p),
 		supportedSwapType:      extra.SwapTypes,
 		armType:                extra.ArmType,
 		hasWithdrawalQueue:     extra.HasWithdrawalQueue,

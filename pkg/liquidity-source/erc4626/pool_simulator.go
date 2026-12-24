@@ -1,7 +1,6 @@
 package erc4626
 
 import (
-	"math/big"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -48,14 +47,7 @@ func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
 	}
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      lo.Map(p.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-			Reserves:    lo.Map(p.Reserves, func(r string, _ int) *big.Int { return bignum.NewBig(r) }),
-			BlockNumber: p.BlockNumber,
-		},
+		Info:          pool.InfoFromEntity(&p),
 		Extra:         extra,
 		poolTimestamp: p.Timestamp,
 		StaticExtra:   staticExtra,
