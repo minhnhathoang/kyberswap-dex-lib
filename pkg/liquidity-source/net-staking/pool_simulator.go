@@ -6,7 +6,6 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
@@ -99,15 +98,10 @@ func NewPoolSimulator(ep entity.Pool) (*PoolSimulator, error) {
 		}
 	}
 
+	info := pool.InfoFromEntity(&ep)
+	info.Address = strings.ToLower(ep.Address)
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     strings.ToLower(ep.Address),
-			Exchange:    ep.Exchange,
-			Type:        ep.Type,
-			Tokens:      lo.Map(ep.Tokens, func(item *entity.PoolToken, _ int) string { return item.Address }),
-			Reserves:    lo.Map(ep.Reserves, func(item string, _ int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: ep.BlockNumber,
-		},
+		Info:               info,
 		hasWrap:            hasWrap,
 		index:              index,
 		netReserve:         netReserve,

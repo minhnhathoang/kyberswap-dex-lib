@@ -6,12 +6,10 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	big256 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 type PoolSimulator struct {
@@ -41,18 +39,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 	// These are extracted from PoolState.dexVariables in PoolListUpdater/PoolTracker
 	fee := big.NewInt(int64(entityPool.SwapFee * FeePercentPrecision))
 
+	info := pool.InfoFromEntity(&entityPool)
+	info.SwapFee = fee
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:  entityPool.Address,
-			Exchange: entityPool.Exchange,
-			Type:     entityPool.Type,
-			Tokens: lo.Map(entityPool.Tokens,
-				func(item *entity.PoolToken, index int) string { return item.Address }),
-			Reserves: lo.Map(entityPool.Reserves,
-				func(item string, index int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: entityPool.BlockNumber,
-			SwapFee:     fee,
-		},
+		Info:           info,
 		StaticExtra:    staticExtra,
 		TokenDecimals:  [2]uint8{entityPool.Tokens[0].Decimals, entityPool.Tokens[1].Decimals},
 		PoolState:      extra.PoolState,

@@ -8,7 +8,6 @@ import (
 	"github.com/KyberNetwork/logger"
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	uniswapv3 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v3"
@@ -74,16 +73,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		return nil, ErrNotInitialized
 	}
 
+	info := pool.InfoFromEntity(&entityPool)
+	info.SwapFee = big.NewInt(int64(extra.Fee))
 	sim := &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     entityPool.Address,
-			Exchange:    entityPool.Exchange,
-			Type:        entityPool.Type,
-			Tokens:      lo.Map(entityPool.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-			Reserves:    lo.Map(entityPool.Reserves, func(r string, _ int) *big.Int { return bignumber.NewBig10(r) }),
-			SwapFee:     big.NewInt(int64(extra.Fee)),
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info:         info,
 		poolType:     staticExtra.PoolType,
 		sqrtPriceX96: *extra.SqrtPriceX96,
 		liquidity:    *extra.Liquidity,

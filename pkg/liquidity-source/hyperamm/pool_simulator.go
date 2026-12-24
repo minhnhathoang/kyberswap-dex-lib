@@ -6,12 +6,9 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	bignum "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // PoolSimulator is the in-memory swap simulator for HyperAMM.
@@ -62,18 +59,8 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 		return nil, ErrZeroDecimals
 	}
 
-	tokens := lo.Map(ep.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address })
-	reserves := lo.Map(ep.Reserves, func(r string, _ int) *big.Int { return bignum.NewBig(r) })
-
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     ep.Address,
-			Exchange:    ep.Exchange,
-			Type:        ep.Type,
-			Tokens:      tokens,
-			Reserves:    reserves,
-			BlockNumber: ep.BlockNumber,
-		},
+		Info:        pool.InfoFromEntity(&ep),
 		Extra:       extra,
 		StaticExtra: staticExtra,
 		reserves:    [2]*uint256.Int{uint256.MustFromDecimal(ep.Reserves[0]), uint256.MustFromDecimal(ep.Reserves[1])},

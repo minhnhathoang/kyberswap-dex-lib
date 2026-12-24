@@ -6,13 +6,11 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	bouncetech "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/bounce-tech"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 type PoolSimulator struct {
@@ -61,15 +59,10 @@ func NewPoolSimulator(ep entity.Pool, basePoolMap map[string]pool.IPoolSim) (*Po
 
 	gradThresh := orZero(staticExtra.GraduationThresholdUsd)
 
+	info := pool.InfoFromEntity(&ep)
+	info.Address = strings.ToLower(ep.Address)
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     strings.ToLower(ep.Address),
-			Exchange:    ep.Exchange,
-			Type:        ep.Type,
-			Tokens:      lo.Map(ep.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-			Reserves:    lo.Map(ep.Reserves, func(r string, _ int) *big.Int { return bignumber.NewBig(r) }),
-			BlockNumber: ep.BlockNumber,
-		},
+		Info:                   info,
 		reserveToken:           orZero(extra.ReserveToken),
 		reserveAsset:           orZero(extra.ReserveAsset),
 		k:                      orZero(extra.K),
