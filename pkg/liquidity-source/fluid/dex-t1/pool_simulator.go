@@ -56,18 +56,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 
 	fee := big.NewInt(int64(entityPool.SwapFee * FeePercentPrecision))
 
+	info := pool.InfoFromEntity(&entityPool)
+	info.SwapFee = fee
 	sim := &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:  entityPool.Address,
-			Exchange: entityPool.Exchange,
-			Type:     entityPool.Type,
-			Tokens: lo.Map(entityPool.Tokens,
-				func(item *entity.PoolToken, index int) string { return item.Address }),
-			Reserves: lo.Map(entityPool.Reserves,
-				func(item string, index int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: entityPool.BlockNumber,
-			SwapFee:     fee,
-		},
+		Info:                     info,
 		CollateralReserves:       extra.CollateralReserves,
 		DebtReserves:             extra.DebtReserves,
 		DexLimits:                extra.DexLimits,

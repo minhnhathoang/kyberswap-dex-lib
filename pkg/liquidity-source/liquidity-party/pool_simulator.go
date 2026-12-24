@@ -6,12 +6,10 @@ import (
 	"github.com/KyberNetwork/int256"
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	abdk "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/abdkmath64x64"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // PoolSimulator prices Liquidity Party (LMSR) swaps purely in-memory, reproducing the on-chain swap
@@ -78,24 +76,11 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		bases[i] = base
 	}
 
-	reserves := make([]*big.Int, len(entityPool.Reserves))
-	for i, r := range entityPool.Reserves {
-		reserves[i] = bignumber.NewBig(r)
-	}
-
 	feesPpm := make([]uint64, n)
 	copy(feesPpm, extra.FeesPpm)
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:  entityPool.Address,
-			Exchange: entityPool.Exchange,
-			Type:     entityPool.Type,
-			Tokens: lo.Map(entityPool.Tokens,
-				func(item *entity.PoolToken, _ int) string { return item.Address }),
-			Reserves:    reserves,
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info:            pool.InfoFromEntity(&entityPool),
 		kappa:           kappa,
 		effectiveSigmaQ: effectiveSigmaQ,
 		qInternal:       qInternal,

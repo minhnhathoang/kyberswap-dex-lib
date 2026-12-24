@@ -15,7 +15,6 @@ import (
 	uniswapv3 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/uniswap/v3"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 var _ = pool.RegisterFactory(DexType, NewPoolSimulator)
@@ -50,24 +49,8 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 		return nil, err
 	}
 
-	tokens := make([]string, len(entityPool.Tokens))
-	reserves := make([]*big.Int, len(entityPool.Reserves))
-	for i, token := range entityPool.Tokens {
-		tokens[i] = token.Address
-	}
-	for i, reserve := range entityPool.Reserves {
-		reserves[i] = bignumber.NewBig(reserve)
-	}
-
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     entityPool.Address,
-			Exchange:    entityPool.Exchange,
-			Type:        entityPool.Type,
-			Tokens:      tokens,
-			Reserves:    reserves,
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info:         pool.InfoFromEntity(&entityPool),
 		sqrtPriceX96: extra.SqrtPriceX96,
 		liquidity:    extra.Liquidity,
 		fee:          extra.Fee,

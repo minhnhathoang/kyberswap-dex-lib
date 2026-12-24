@@ -29,17 +29,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		return nil, err
 	}
 
+	info := pool.InfoFromEntity(&entityPool)
+	info.Address = strings.ToLower(entityPool.Address)
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:  strings.ToLower(entityPool.Address),
-			Exchange: entityPool.Exchange,
-			Type:     entityPool.Type,
-			Tokens: lo.Map(entityPool.Tokens,
-				func(item *entity.PoolToken, index int) string { return item.Address }),
-			Reserves: lo.Map(entityPool.Reserves,
-				func(item string, index int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info:  info,
 		extra: extra,
 		addressToToken: lo.SliceToMap(extra.Assets,
 			func(item PoolAsset) (string, PoolAsset) { return item.Address, item }),

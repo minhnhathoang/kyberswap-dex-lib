@@ -9,9 +9,7 @@ import (
 	"github.com/holiman/uint256"
 	"github.com/samber/lo"
 
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // PoolSimulator quotes rebalanceSwap, the permissionless swap that opens when one reserve asset
@@ -58,14 +56,7 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 	}
 	n := len(ep.Tokens)
 	p := &PoolSimulator{staleCheck: params.Opts.StaleCheck, basePoolID: static.BasePool}
-	p.Info = pool.PoolInfo{
-		Address:     ep.Address,
-		Exchange:    ep.Exchange,
-		Type:        ep.Type,
-		Tokens:      lo.Map(ep.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-		Reserves:    lo.Map(ep.Reserves, func(r string, _ int) *big.Int { return bignumber.NewBig(r) }),
-		BlockNumber: ep.BlockNumber,
-	}
+	p.Info = pool.InfoFromEntity(&ep)
 	acc, err := u256s(extra.Accounted, n)
 	if err != nil {
 		return nil, err

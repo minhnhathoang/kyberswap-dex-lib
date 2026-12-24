@@ -42,25 +42,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		return nil, err
 	}
 
-	tokens := make([]string, 0, len(entityPool.Tokens))
-	for _, token := range entityPool.Tokens {
-		tokens = append(tokens, token.Address)
-	}
-
-	reserves := make([]*big.Int, 0, len(entityPool.Reserves))
-	for _, reserve := range entityPool.Reserves {
-		reserves = append(reserves, bignumber.NewBig10(reserve))
-	}
-
+	info := pool.InfoFromEntity(&entityPool)
+	info.Address = strings.ToLower(entityPool.Address)
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     strings.ToLower(entityPool.Address),
-			Exchange:    entityPool.Exchange,
-			Type:        entityPool.Type,
-			Tokens:      tokens,
-			Reserves:    reserves,
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info:                 info,
 		StableSwap:           extra.StableSwap,
 		Token0FeePercent:     extra.Token0FeePercent,
 		Token1FeePercent:     extra.Token1FeePercent,

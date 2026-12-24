@@ -9,10 +9,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 var (
@@ -199,14 +197,36 @@ func DefaultCalcAmtOut(ctx context.Context, pool IPoolSimulator, tokenAmountIn T
 	})
 }
 
-func FromEntity(e entity.Pool) Pool {
-	return Pool{PoolInfo{
+// InfoFromEntity returns the PoolInfo fields that every pool takes from its entity as they are.
+// SwapFee is not set, because its unit differs between dexes. A reserve that is not a number becomes nil.
+func InfoFromEntity(e *entity.Pool) PoolInfo {
+	tokens := make([]string, len(e.Tokens))
+	for i, token := range e.Tokens {
+		tokens[i] = token.Address
+	}
+	values := make([]big.Int, len(e.Reserves))
+	reserves := make([]*big.Int, len(e.Reserves))
+	for i, reserve := range e.Reserves {
+		if _, ok := values[i].SetString(reserve, 0); ok {
+			reserves[i] = &values[i]
+		}
+	}
+	return PoolInfo{
 		Address:     e.Address,
 		Exchange:    e.Exchange,
 		Type:        e.Type,
-		Tokens:      lo.Map(e.Tokens, func(t *entity.PoolToken, _ int) string { return strings.ToLower(t.Address) }),
-		Reserves:    lo.Map(e.Reserves, func(r string, _ int) *big.Int { return bignumber.NewBig(r) }),
-		SwapFee:     big.NewInt(int64(e.SwapFee)),
+		Tokens:      tokens,
+		Reserves:    reserves,
 		BlockNumber: e.BlockNumber,
-	}}
+	}
+}
+
+// FromEntity returns a Pool with InfoFromEntity's fields, lower-case tokens and the entity's SwapFee as an integer.
+func FromEntity(e entity.Pool) Pool {
+	info := InfoFromEntity(&e)
+	for i, token := range info.Tokens {
+		info.Tokens[i] = strings.ToLower(token)
+	}
+	info.SwapFee = big.NewInt(int64(e.SwapFee))
+	return Pool{Info: info}
 }

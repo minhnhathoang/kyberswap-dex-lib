@@ -1,7 +1,6 @@
 package skypsm
 
 import (
-	"math/big"
 	"slices"
 
 	"github.com/KyberNetwork/blockchain-toolkit/integer"
@@ -14,7 +13,6 @@ import (
 	sky "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/maker/savingsdai"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 type PoolSimulator struct {
@@ -38,14 +36,7 @@ func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
 	}
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      lo.Map(p.Tokens, func(item *entity.PoolToken, index int) string { return item.Address }),
-			Reserves:    lo.Map(p.Reserves, func(item string, index int) *big.Int { return bignumber.NewBig(item) }),
-			BlockNumber: p.BlockNumber,
-		},
+		Info:           pool.InfoFromEntity(&p),
 		rate:           extra.Rate,
 		usdcPrecision:  big256.TenPow(p.Tokens[0].Decimals),
 		usdsPrecision:  big256.TenPow(p.Tokens[1].Decimals),

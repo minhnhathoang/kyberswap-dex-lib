@@ -14,7 +14,6 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/util"
 	big256 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	bignum "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/valueobject"
 )
 
@@ -32,14 +31,7 @@ func NewPoolSimulator(p entity.Pool, basePoolMap map[string]pool.IPoolSim) (*Poo
 	}
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      lo.Map(p.Tokens, func(e *entity.PoolToken, _ int) string { return e.Address }),
-			Reserves:    lo.Map(p.Reserves, func(e string, _ int) *big.Int { return bignum.NewBig(e) }),
-			BlockNumber: p.BlockNumber,
-		},
+		Info: pool.InfoFromEntity(&p),
 		basePools: lo.Map(staticExtra.BasePools, func(basePool string, _ int) pool.IPoolSim {
 			return basePoolMap[basePool]
 		}),

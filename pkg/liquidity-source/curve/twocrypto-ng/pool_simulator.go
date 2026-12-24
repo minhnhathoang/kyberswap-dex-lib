@@ -57,16 +57,10 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		return nil, ErrInvalidReserve
 	}
 
-	var tokens = make([]string, numTokens)
-	var reservesBI = make([]*big.Int, numTokens)
-
 	sim.Reserves = make([]uint256.Int, numTokens)
 	sim.precisionMultipliers = make([]uint256.Int, numTokens)
 
 	for i := range numTokens {
-		tokens[i] = entityPool.Tokens[i].Address
-
-		reservesBI[i] = bignumber.NewBig10(entityPool.Reserves[i])
 		if err := sim.Reserves[i].SetFromDecimal(entityPool.Reserves[i]); err != nil {
 			return nil, err
 		}
@@ -77,16 +71,11 @@ func NewPoolSimulator(entityPool entity.Pool) (*PoolSimulator, error) {
 		)
 	}
 
+	info := pool.InfoFromEntity(&entityPool)
+	info.Address = strings.ToLower(entityPool.Address)
+	info.SwapFee = bignumber.ZeroBI
 	sim.Pool = pool.Pool{
-		Info: pool.PoolInfo{
-			Address:     strings.ToLower(entityPool.Address),
-			SwapFee:     bignumber.ZeroBI,
-			Exchange:    entityPool.Exchange,
-			Type:        entityPool.Type,
-			Tokens:      tokens,
-			Reserves:    reservesBI,
-			BlockNumber: entityPool.BlockNumber,
-		},
+		Info: info,
 	}
 
 	sim.gas = DefaultGas

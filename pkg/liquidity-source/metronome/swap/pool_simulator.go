@@ -9,7 +9,6 @@ import (
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
-	bignumber "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // defaultGas is the gasUsed of a real swap() execution on a Tenderly vnet fork (chain head +1,
@@ -33,19 +32,10 @@ func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
 		return nil, err
 	}
 
-	tokens := lo.Map(p.Tokens, func(e *entity.PoolToken, _ int) string { return e.Address })
-	reserves := lo.Map(p.Reserves, func(e string, _ int) *big.Int { return bignumber.NewBig(e) })
 	decimals := lo.Map(p.Tokens, func(e *entity.PoolToken, _ int) uint8 { return e.Decimals })
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      tokens,
-			Reserves:    reserves,
-			BlockNumber: p.BlockNumber,
-		},
+		Info:     pool.InfoFromEntity(&p),
 		Extra:    extra,
 		Decimals: decimals,
 	}, nil

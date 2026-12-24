@@ -6,11 +6,9 @@ import (
 
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
-	"github.com/samber/lo"
 
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
-	bignum "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // PoolSimulator ports ALTBCPool.simSwap/swap. Tokens[0] is the xToken (18 decimals), Tokens[1]
@@ -38,14 +36,7 @@ func NewPoolSimulator(ep entity.Pool) (*PoolSimulator, error) {
 		return nil, ErrInvalidState
 	}
 	return &PoolSimulator{
-		Pool: pool.Pool{Info: pool.PoolInfo{
-			Address:     ep.Address,
-			Exchange:    ep.Exchange,
-			Type:        ep.Type,
-			Tokens:      lo.Map(ep.Tokens, func(t *entity.PoolToken, _ int) string { return t.Address }),
-			Reserves:    lo.Map(ep.Reserves, func(r string, _ int) *big.Int { return bignum.NewBig(r) }),
-			BlockNumber: ep.BlockNumber,
-		}},
+		Pool: pool.Pool{Info: pool.InfoFromEntity(&ep)},
 		curve: curve{x: *extra.X, b: *extra.B, c: *extra.C, bigC: *extra.BigC, v: *extra.V,
 			xMin: *extra.XMin, xMax: *extra.XMax},
 		lpFee:       uint64(extra.LpFee),

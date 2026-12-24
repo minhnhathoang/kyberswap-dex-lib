@@ -13,7 +13,6 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
 	u256 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
-	bignum "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/bignumber"
 )
 
 // nowFunc is the wall clock the simulator evaluates Chainlink staleness against. Tests override it.
@@ -50,8 +49,6 @@ func (s *PoolSimulator) now() uint64 {
 }
 
 func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
-	tokens := lo.Map(p.Tokens, func(e *entity.PoolToken, _ int) string { return e.Address })
-	reserves := lo.Map(p.Reserves, func(e string, _ int) *big.Int { return bignum.NewBig(e) })
 
 	var extra Extra
 	if err := json.Unmarshal([]byte(p.Extra), &extra); err != nil {
@@ -59,14 +56,7 @@ func NewPoolSimulator(p entity.Pool) (*PoolSimulator, error) {
 	}
 
 	return &PoolSimulator{
-		Info: pool.PoolInfo{
-			Address:     p.Address,
-			Exchange:    p.Exchange,
-			Type:        p.Type,
-			Tokens:      tokens,
-			Reserves:    reserves,
-			BlockNumber: p.BlockNumber,
-		},
+		Info:       pool.InfoFromEntity(&p),
 		Decimals:   lo.Map(p.Tokens, func(e *entity.PoolToken, _ int) uint8 { return e.Decimals }),
 		Transmuter: extra.Transmuter,
 	}, nil
