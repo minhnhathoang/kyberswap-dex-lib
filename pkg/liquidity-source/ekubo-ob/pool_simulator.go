@@ -51,7 +51,8 @@ type sideFillOutcome struct {
 	consumed         uint256.Int
 	netCost          uint256.Int
 	calculated       uint256.Int
-	exhaustedLevels  uint32
+	filledLevels     uint32
+	clearedWords     uint32
 	extraBitmapWords uint32
 }
 
@@ -209,7 +210,7 @@ func (p *PoolSimulator) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtO
 			Amount: outcome.calculated,
 		},
 		RemainingTokenAmountIn: remainingIn,
-		Gas:                    EstimateTakeGas(outcome.exhaustedLevels, outcome.extraBitmapWords),
+		Gas:                    EstimateTakeGas(outcome.filledLevels, outcome.clearedWords, outcome.extraBitmapWords),
 		SwapInfo: SwapInfo{
 			Forwardee:  p.LimitOrders,
 			Token0:     p.Token0,
@@ -217,13 +218,13 @@ func (p *PoolSimulator) CalcAmtOut(params pool.CalcAmtOutParams) (*pool.CalcAmtO
 			IsToken1:   isToken1,
 			IsExactOut: false,
 			StartLevel: outcome.startLevel,
-			LimitLevel: outcome.limitLevel,
+			LimitLevel: bufferedLimitLevel(bookSideIsToken1, outcome.limitLevel),
 			// Kyber splits the remainder off-chain. Execute only the allocated
 			// input and reject short fills, including in a multi-hop route.
 			AllowPartial:     false,
 			ConsumeAll:       true,
-			ConsumedAmount:   outcome.consumed,
-			NetCostAmount:    outcome.netCost,
+			ConsumedAmount:   outcome.consumed.Clone(),
+			NetCostAmount:    outcome.netCost.Clone(),
 			bookSideIsToken1: bookSideIsToken1,
 			nextIndex:        outcome.nextIndex,
 			nextSpent:        outcome.nextSpent,
@@ -338,32 +339,41 @@ func (p *PoolSimulator) fillSide(
 		specifiedRemaining uint256.Int
 		calculated         uint256.Int
 		netCost            uint256.Int
-		exhaustedLevels    uint32
+		filledLevels       uint32
+		clearedWords       uint32
+		clearedWord        int32 = -1
 	)
 	specifiedRemaining.Set(specified)
 
 	for !specifiedRemaining.IsZero() && idx < len(levels) {
 		entry := &levels[idx]
-		var avail uint256.Int
 		if !entry.Depth.Gt(&spent) {
 			return sideFillOutcome{}, ErrBookStateDrift
 		}
-		avail.Sub(&entry.Depth, &spent)
 		limitLevel = entry.Level
 
-		var capAmt uint256.Int
+		// A level is exhausted when what remains covers all it has left. For an exact input that is
+		// floor(remaining * 2^128 / price) >= filled, the same as remaining >= ceil(filled * price / 2^128),
+		// so only the level a take ends in needs the division.
+		var filled uint256.Int
+		filled.Sub(&entry.Depth, &spent)
+		cost := MulPriceX128Up(&filled, &entry.PriceX128)
+		needed := &cost
 		if isExactOut {
-			capAmt.Set(&specifiedRemaining)
-		} else {
-			capAmt = DivPriceX128Down(&specifiedRemaining, &entry.PriceX128)
+			needed = &filled
+		}
+		exhausted := !specifiedRemaining.Lt(needed)
+		if !exhausted {
+			if isExactOut {
+				filled = specifiedRemaining
+			} else {
+				filled = DivPriceX128Down(&specifiedRemaining, &entry.PriceX128)
+			}
+			cost = MulPriceX128Up(&filled, &entry.PriceX128)
 		}
 
-		if !capAmt.IsZero() {
-			filled := avail
-			if capAmt.Lt(&avail) {
-				filled = capAmt
-			}
-			cost := MulPriceX128Up(&filled, &entry.PriceX128)
+		if !filled.IsZero() {
+			filledLevels++
 
 			if isExactOut {
 				specifiedRemaining.Sub(&specifiedRemaining, &filled)
@@ -371,16 +381,19 @@ func (p *PoolSimulator) fillSide(
 					return sideFillOutcome{}, ErrAmountOverflow
 				}
 			} else {
-				// filled <= cap = floor(specifiedRemaining * 2^128 / priceX128) guarantees cost <= specifiedRemaining.
+				// cost <= specifiedRemaining, as filled is at most floor(specifiedRemaining * 2^128 / priceX128).
 				specifiedRemaining.Sub(&specifiedRemaining, &cost)
 				netCost.Add(&netCost, &cost)
 				calculated.Add(&calculated, &filled)
 			}
 
-			if filled.Eq(&avail) {
+			if exhausted {
 				idx++
 				spent.Clear()
-				exhaustedLevels++
+				if word := bitmapWord(entry.Level); word != clearedWord {
+					clearedWord = word
+					clearedWords++
+				}
 			} else {
 				spent.Add(&spent, &filled)
 			}
@@ -418,9 +431,18 @@ func (p *PoolSimulator) fillSide(
 		consumed:         consumed,
 		netCost:          netCost,
 		calculated:       calculated,
-		exhaustedLevels:  exhaustedLevels,
+		filledLevels:     filledLevels,
+		clearedWords:     clearedWords,
 		extraBitmapWords: BitmapWordsSpanned(startLevel, limitLevel),
 	}, nil
+}
+
+// bufferedLimitLevel moves the last level a quote fills LimitLevelBuffer levels further from the best price.
+func bufferedLimitLevel(bookSideIsToken1 bool, level int32) int32 {
+	if bookSideIsToken1 {
+		return max(level-LimitLevelBuffer, MinLevel)
+	}
+	return min(level+LimitLevelBuffer, MaxLevel)
 }
 
 func (p *PoolSimulator) CloneState() pool.IPoolSim {
@@ -465,7 +487,7 @@ func (p *PoolSimulator) UpdateState(params pool.UpdateStateParams) {
 			p.Info.Tokens[idxOut],
 			p.Info.Tokens[1-idxOut],
 			&info.filledOut,
-			&info.ConsumedAmount,
+			info.ConsumedAmount,
 		)
 	}
 }
@@ -549,7 +571,7 @@ func (p *PoolSimulator) SwapReturnNativeOut(_, tokenOut string, _ valueobject.Ch
 
 func (p *PoolSimulator) resolveTokenIndex(token string) int {
 	for i, t := range p.Info.Tokens {
-		if strings.EqualFold(t, token) {
+		if t == token || strings.EqualFold(t, token) {
 			return i
 		}
 	}
