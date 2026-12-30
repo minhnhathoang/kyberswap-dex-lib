@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +17,7 @@ import (
 )
 
 // On a front read through /state a listing's refresh reads, at the chain's head, things that do not change while the
-// head stands (the door's view, the facts batch, the source binding, the controls and implementation words), and then
+// head stands (the door's view, the facts batch, the source binding, the implementation word), and then
 // samples the door under the state override of the answer for the head's next block. The cache holds, a listing, the
 // head-fixed reads under the head's hash and the priced result under the hash and the bytes of the listing's own
 // override, so a refresh at the same head asks the node for the override's calls alone, and one at the same head
@@ -38,33 +37,37 @@ type headID struct {
 
 // sharedHead is one front's head as last probed. Its lock is held through a probe, so the refreshes of the front's
 // listings that come together wait for one probe and read its answer, which nothing writes after. A probe that failed
-// is not kept: the next caller probes again.
+// is not kept: the next caller probes again. A probe has the /state read's time limit (stateTimeout), as that read is
+// held under a lock like it.
 type sharedHead struct {
 	mu   sync.Mutex
 	at   time.Time
 	id   headID
+	due  uint64 // the newest block of the logs the probe was made for (0: none)
 	held bool
 }
 
 // headProbe is the chain's head, number and hash, for front f: the latest block read from the node, or the last probe's
-// where that is under stateEvery old (the window the front's /state read is shared over: 250 ms, 100 ms on BNB Chain),
-// so the listings of one front refreshed together ask the node once. Sharing delays seeing a new head by up to that
-// window, which does no harm: a state's validity ends on the wall clock (ValidUntilMs less the allowance), the
-// allowance before its target block, so a state read at a head the chain has already moved past is refused by then; and
-// an answer for the new head's next block is not the held head's next, so nothing is quoted from it. ok is false where
-// the node does not answer a block.
-func (t *PoolTracker) headProbe(ctx context.Context, f *Front) (id headID, ok bool) {
+// where that is under stateEvery old (the window the front's /state read is shared over: 250 ms, 100 ms on BNB Chain)
+// and at or past due, the newest block of the logs that asked for the refresh (0: none), or was made for logs of due's
+// block or a later one (a node behind them), so the listings of one front refreshed together ask the node once.
+// Sharing delays seeing a new head no log names by up to that window, which does no harm: an answer for the new head's
+// next block is not the held head's next, so the state of the held head's stands until the new one is read. ok is false
+// where the node does not answer a block.
+func (t *PoolTracker) headProbe(ctx context.Context, f *Front, due uint64) (id headID, ok bool) {
 	s := t.heads[f.Address]
 	if s == nil || t.stateEvery <= 0 {
 		return t.readHead0(ctx)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if age := t.now().Sub(s.at); s.held && age >= 0 && age < t.stateEvery {
+	if age := t.now().Sub(s.at); s.held && age >= 0 && age < t.stateEvery && max(s.id.number.Uint64(), s.due) >= due {
 		return s.id, true
 	}
+	ctx, cancel := context.WithTimeout(ctx, t.stateTimeout(f))
+	defer cancel()
 	if id, ok = t.readHead0(ctx); ok && ctx.Err() == nil {
-		s.id, s.at, s.held = id, t.now(), true
+		s.id, s.at, s.due, s.held = id, t.now(), due, true
 	}
 	return id, ok
 }
@@ -174,11 +177,11 @@ func (f *builderFacts) hint() *factsHint {
 	return &factsHint{desk: f.at.View.Desk, wordIndex: f.at.View.WordIndex, ids: f.ids}
 }
 
-// probeFixed are the words probe reads beside its multicall that the head fixes: the listing's controls, the front's
-// implementation, and where asked the session word. quoted and session say which were asked.
+// probeFixed are the words probe reads beside its multicall that the head fixes: the front's implementation, and where
+// asked the session word. quoted and session say which were asked.
 type probeFixed struct {
 	quoted, session bool
-	ctl, impl, ses  hexutil.Bytes
+	impl, ses       hexutil.Bytes
 }
 
 // pricedOut is a refresh's result under one override: the pool's fields the refresh writes, and what the gate that
@@ -193,14 +196,16 @@ type pricedOut struct {
 }
 
 // headEntry is one listing's cache at one head. hint is the listing's binding as an earlier head's facts named it,
-// prev those facts, and next and guide what its last quoted refresh named for the next (nextAsk, sizeGuide), each
-// carried to the entry of the next head (listingCache.at).
+// prev those facts, next and guide what its last quoted refresh named for the next (nextAsk, sizeGuide), and refused
+// whether its pool refused it where a refresh last asked the pool (poolRefused), each carried to the entry of the next
+// head (listingCache.at).
 type headEntry struct {
-	id    headID
-	hint  *factsHint
-	prev  *builderFacts
-	next  *nextAsk
-	guide *sizeGuide
+	id      headID
+	hint    *factsHint
+	prev    *builderFacts
+	next    *nextAsk
+	guide   *sizeGuide
+	refused bool
 
 	mu       sync.Mutex
 	facts    *builderFacts
@@ -233,7 +238,7 @@ func (c *listingCache) at(door common.Address, id headID) *headEntry {
 	if old != nil {
 		e.hint = old.getHint()
 		old.mu.Lock()
-		e.prev, e.next, e.guide = old.facts, old.next, old.guide
+		e.prev, e.next, e.guide, e.refused = old.facts, old.next, old.guide, old.refused
 		if e.prev == nil {
 			e.prev = old.prev
 		}
@@ -267,8 +272,8 @@ type nextAsk struct {
 }
 
 // sizeGuide is the last state of the listing that held a ladder, its Extra and reserves: the sizes of a refresh whose
-// last state holds none (a refresh no answer covered writes none) are drawn from it (sizingPool). Sizes only, never a
-// price.
+// last state holds none (a refresh no answer covers writes none once the last state has ended) are drawn from it
+// (sizingPool). Sizes only, never a price.
 type sizeGuide struct {
 	extra    string
 	reserves entity.PoolReserves
@@ -394,6 +399,20 @@ func (e *headEntry) setPriced(key string, out *pricedOut) {
 	e.mu.Unlock()
 }
 
+// poolRefused is refuses, whether the listing's pool refuses it, where this refresh asked the pool (known), kept for one
+// that does not, as one no answer covers: there it is what was kept.
+func (e *headEntry) poolRefused(refuses, known bool) bool {
+	if e == nil {
+		return refuses
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if known {
+		e.refused = refuses
+	}
+	return e.refused
+}
+
 // overrideKey is the bytes of the listing's own override in a form that names it whole: its target block's number and
 // second (and its BEP-706 sub-second and precompile mode where set), and each account with its balance, nonce and slots
 // in order. "none" where the head is read with no override.
@@ -410,7 +429,7 @@ func overrideKey(o override) string {
 	for a := range o.state.Overrides {
 		accounts = append(accounts, a)
 	}
-	slices.SortFunc(accounts, func(x, y common.Address) int { return strings.Compare(x.Hex(), y.Hex()) })
+	slices.SortFunc(accounts, common.Address.Cmp)
 	for _, a := range accounts {
 		acct := o.state.Overrides[a]
 		writeAccount(&b, a, acct)
@@ -424,7 +443,7 @@ func writeAccount(b *strings.Builder, a common.Address, acct gethclient.Override
 	for s := range acct.StateDiff {
 		slots = append(slots, s)
 	}
-	sort.Slice(slots, func(i, j int) bool { return slots[i].Hex() < slots[j].Hex() })
+	slices.SortFunc(slots, common.Hash.Cmp)
 	for _, s := range slots {
 		fmt.Fprintf(b, ",%s=%s", s.Hex(), acct.StateDiff[s].Hex())
 	}

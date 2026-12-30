@@ -159,6 +159,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/nabla"
 	nadfun "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/nad-fun"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/nadswap"
+	nativeob "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/native-ob"
 	nativev3 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/native/v3"
 	nemoprop "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/nemo-prop"
 	netstaking "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/net-staking"
@@ -166,6 +167,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/nomiswap"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/obric"
 	ondousdy "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/ondo-usdy"
+	oortprop "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/oort-prop"
 	overnightusdp "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/overnight-usdp"
 	pancakeinfinitybin "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/pancake/infinity/bin"
 	pancakeinfinitycl "github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/pancake/infinity/cl"
@@ -500,6 +502,7 @@ type Types struct {
 	NadSwap                    string
 	CloberOB                   string
 	CrystalOB                  string
+	NativeOB                   string
 	FluidDexV2                 string
 	Wildcard                   string
 	ValantisStex               string
@@ -567,6 +570,7 @@ type Types struct {
 	KuruOBV2                   string
 	NightlyProp                string
 	QuartzBackstop             string
+	OortProp                   string
 }
 
 var (
@@ -787,6 +791,7 @@ var (
 		NadSwap:                    nadswap.DexType,
 		CloberOB:                   cloberob.DexType,
 		CrystalOB:                  crystalob.DexType,
+		NativeOB:                   nativeob.DexType,
 		FluidDexV2:                 dexv2.DexType,
 		Wildcard:                   wildcard.DexType,
 		ValantisStex:               valantisstex.DexType,
@@ -855,5 +860,6 @@ var (
 		KuruOBV2:                   kuruobv2.DexType,
 		NightlyProp:                nightlyprop.DexType,
 		QuartzBackstop:             quartzbackstop.DexType,
+		OortProp:                   oortprop.DexType,
 	}
 )

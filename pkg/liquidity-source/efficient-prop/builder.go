@@ -1,6 +1,7 @@
 package efficientprop
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -107,10 +109,10 @@ type splitValues struct {
 	account bool
 }
 
-// whole is whether a holds account, read whole, with none of its values split.
+// whole is whether a holds account, read whole, with none of its values split and no more slots than maxAccountSlots.
 func (a *answer) whole(account common.Address) bool {
-	_, held := a.accounts[account]
-	return held && !a.unread[account] && a.split[account] == nil
+	acct, held := a.accounts[account]
+	return held && !a.unread[account] && a.split[account] == nil && len(acct.StateDiff) <= maxAccountSlots
 }
 
 // covers is whether a holds listing l's desk update for its target block: it writes l's stamp slot on l's account,
@@ -189,7 +191,8 @@ func object(raw json.RawMessage, into any) bool {
 	return len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, into) == nil
 }
 
-// stateClient is one of a front's /state urls, as a log names it (shownURL), and its client.
+// stateClient is one of a front's /state urls, as a log names it (its shownURL and its place in the config, which
+// tells two urls of one host apart), and its client.
 type stateClient struct {
 	url    string
 	client *rpc.Client
@@ -197,36 +200,32 @@ type stateClient struct {
 	method string
 }
 
-// stateHTTP is the http client the /state urls are read with: net/http's default one, its answers bounded (stateBody)
-// and no redirect followed (one is a failed read), so no url sends the requests to a host the config does not name.
+// stateHTTP is the http client the /state urls are read with: net/http's default one, its answers bounded
+// (maxStateBytes) and no redirect followed (one is a failed read), so no url sends the requests to a host the config does
+// not name.
 var stateHTTP = &http.Client{Transport: stateTransport{},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type stateTransport struct{}
 
+// RoundTrip reads the answer whole, so its bound counts whatever stands behind its JSON as well, and a host that stalls
+// past the bound is not waited for.
 func (stateTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if err == nil {
-		resp.Body = &stateBody{ReadCloser: resp.Body, left: maxStateBytes}
+	if err != nil {
+		return nil, err
 	}
-	return resp, err
-}
-
-// stateBody is an answer's body, whose read fails once it passes maxStateBytes: left is what may still be read.
-type stateBody struct {
-	io.ReadCloser
-	left int
-}
-
-func (b *stateBody) Read(p []byte) (int, error) {
-	// one byte past the bound tells a longer body from one that ends there
-	n, err := b.ReadCloser.Read(p[:min(len(p), b.left+1)])
-	if n > b.left {
-		b.left = 0
-		return 0, fmt.Errorf("the answer is above %d bytes", maxStateBytes)
+	answer := resp.Body
+	defer func() { _ = answer.Close() }()
+	body, err := io.ReadAll(io.LimitReader(answer, maxStateBytes+1))
+	if err != nil {
+		return nil, err
 	}
-	b.left -= n
-	return n, err
+	if len(body) > maxStateBytes {
+		return nil, fmt.Errorf("the answer is above %d bytes", maxStateBytes)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
 }
 
 // fetchAnswers asks each of a front's /state urls (clients, in the config's order) for its answer, as Kyber's titan
@@ -236,14 +235,14 @@ func (b *stateBody) Read(p []byte) (int, error) {
 // the client's is titan.DefaultTimeout (10 s), as the fetch holds the front's lock, and the chain's own windows on a
 // chain whose blocks are under a second apart (builderClock). It answers them in the url order, never merged. A url
 // whose call fails is passed to failed, before its answer is counted; one the window or the caller cancelled
-// (context.Canceled) has not failed. Each answer is read (parseAnswers) beside the wait and not after it, so the
-// timeout bounds that as well. titan.FetchState is not called in its place: it merges the urls' answers into one
-// override map, and a listing here is read from one answer whole (pick), with the slots an answer's entries disagree on
-// marked (readAnswer).
+// (context.Canceled) has not failed. Each answer is read (parseAnswers) beside the wait and not after it, and until
+// the wait ends, so the timeout bounds that as well. titan.FetchState is not called in its place: it merges the urls'
+// answers into one override map, and a listing here is read from one answer whole (pick), with the slots an answer's
+// entries disagree on marked (readAnswer). Where no url answered, err is why: a url's failure, or the wait's end.
 func fetchAnswers(ctx context.Context, clients []stateClient, timeout, merge time.Duration,
-	failed func(url string, err error)) []answer {
+	failed func(url string, err error)) (answers []answer, err error) {
 	if len(clients) == 0 {
-		return nil
+		return nil, nil
 	}
 	if timeout == 0 {
 		timeout = defaultStateTimeout
@@ -257,28 +256,35 @@ func fetchAnswers(ctx context.Context, clients []stateClient, timeout, merge tim
 		rank    int
 		answers []answer
 		skipped map[string]int
+		err     error
 	}
 	results := make(chan got, len(clients))
 	for k, c := range clients {
 		go func() {
 			g := got{rank: k}
 			var result map[string]json.RawMessage
-			if err := c.client.CallContext(ctx, &result, stateMethodOf(c.method)); err != nil {
-				if failed != nil && !errors.Is(err, context.Canceled) {
-					failed(c.url, err)
-				}
-			} else if result != nil {
-				g.answers, g.skipped = parseAnswers(k, result)
+			err := c.client.CallContext(ctx, &result, stateMethodOf(c.method))
+			if err == nil && result != nil {
+				g.answers, g.skipped, err = parseAnswers(ctx, k, result)
 			}
+			if err != nil && failed != nil && !errors.Is(err, context.Canceled) {
+				failed(c.url, err)
+			}
+			g.err = err
 			results <- g
 		}()
 	}
-	var answers []answer
+	answered := false
 	var window <-chan time.Time
 collect:
 	for range clients {
 		select {
 		case g := <-results:
+			if g.err != nil {
+				err = fmt.Errorf("%s: %w", clients[g.rank].url, shownError(g.err))
+				continue
+			}
+			answered = true
 			if n := skippedCount(g.skipped); n > 0 && failed != nil {
 				failed(clients[g.rank].url, fmt.Errorf("%d entries not read whole: %s", n, skippedText(g.skipped)))
 			}
@@ -291,11 +297,17 @@ collect:
 		case <-window:
 			break collect
 		case <-ctx.Done():
+			if err == nil {
+				err = ctx.Err()
+			}
 			break collect
 		}
 	}
+	if answered {
+		err = nil
+	}
 	slices.SortStableFunc(answers, func(a, b answer) int { return a.rank - b.rank })
-	return answers
+	return answers, err
 }
 
 // skippedCount is the entries skipped in all.
@@ -322,14 +334,16 @@ func skippedText(skipped map[string]int) string {
 // stateOverride read under its own blockNumber and slot, so that each block's answer keeps its venues whatever the
 // list's order. A venue that names no block, is no object or has no stateOverride is skipped and counted by reason: the
 // first stands for no block it could be read against, the last writes nothing. An entry or a venue that cannot be read
-// whole is counted as well (readAnswer), and so is a venues member that is no list. Pure: no I/O.
-func parseAnswers(rank int, result map[string]json.RawMessage) (answers []answer, skipped map[string]int) {
-	entries := func() ([]answer, map[string]int) {
+// whole is counted as well (readAnswer), and so is a venues member that is no list. No I/O; a list of venues is read
+// until ctx ends, and err is then ctx's: the worst one maxStateBytes holds takes longer than a refresh may.
+func parseAnswers(ctx context.Context, rank int, result map[string]json.RawMessage) (answers []answer,
+	skipped map[string]int, err error) {
+	entries := func() ([]answer, map[string]int, error) {
 		a := parseAnswer(rank, result)
 		if a.lost == 0 {
-			return []answer{a}, nil
+			return []answer{a}, nil, nil
 		}
-		return []answer{a}, map[string]int{"entry unreadable": a.lost}
+		return []answer{a}, map[string]int{"entry unreadable": a.lost}, nil
 	}
 	raw, named := result["venues"]
 	if !named {
@@ -343,11 +357,11 @@ func parseAnswers(rank int, result map[string]json.RawMessage) (answers []answer
 				return entries()
 			}
 		}
-		return nil, map[string]int{"venues is not a list": 1}
+		return nil, map[string]int{"venues is not a list": 1}, nil
 	}
 	var venues []json.RawMessage
 	if json.Unmarshal(raw, &venues) != nil {
-		return nil, map[string]int{"venues is not a list": 1}
+		return nil, map[string]int{"venues is not a list": 1}, nil
 	}
 	skipped = map[string]int{}
 	type group struct {
@@ -362,6 +376,9 @@ func parseAnswers(rank int, result map[string]json.RawMessage) (answers []answer
 	var groups []*group
 	byBlock := map[block]*group{}
 	for _, v := range venues {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		var venue map[string]json.RawMessage
 		if json.Unmarshal(v, &venue) != nil {
 			skipped["venue is not an object"]++
@@ -390,6 +407,9 @@ func parseAnswers(rank int, result map[string]json.RawMessage) (answers []answer
 	}
 	slices.SortStableFunc(groups, func(a, b *group) int { return b.number.Cmp(a.number) })
 	for _, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		a := readAnswer(rank, g.number, g.slot, g.entries)
 		if a.lost > 0 {
 			skipped["venue state override unreadable"] += a.lost
@@ -399,7 +419,7 @@ func parseAnswers(rank int, result map[string]json.RawMessage) (answers []answer
 	if len(skipped) == 0 {
 		skipped = nil
 	}
-	return answers, skipped
+	return answers, skipped, nil
 }
 
 // slotOf is a /state answer's slot, or a venue's: 0 where it names none or one that is no number.
@@ -674,28 +694,27 @@ func atAnotherSlot(answers []answer, a *answer, desk common.Address, need []comm
 	})
 }
 
-// laterWrite is the first answer that writes desk contract desk for a block past next, nil where none does. The node is
-// then behind the api, and its next block is built already, so none of the desk's listings is quoted. (This assumes no
-// builder names two coming blocks of one desk in one reading: its listings would go unquoted.)
-func laterWrite(answers []answer, desk common.Address, next uint64) *answer {
-	for k := range answers {
-		if a := &answers[k]; a.writes(desk) && a.number != nil && a.number.Cmp(new(big.Int).SetUint64(next)) > 0 {
-			return a
-		}
-	}
-	return nil
+// writesPast is whether a writes desk contract desk for a block past next. The node is then behind a's url, whose block
+// next is built already.
+func (a *answer) writesPast(desk common.Address, next uint64) bool {
+	return a.writes(desk) && a.number != nil && a.number.Cmp(new(big.Int).SetUint64(next)) > 0
 }
 
 // pick is the answer a listing is read from: of the answers for the head's next block, at its slot, the first in the url
 // order that covers the listing's desk update (l, its slots; carryLife, whether the listing carries a word: covers),
-// holds every account of need whole and names none of them for that block at another slot (atAnotherSlot); nil where none
-// does. What an answer writes of any other account, whatever block it names, has no part in it. carried is whether the
-// update it covers is stamped with the block before the target's. A listing's accounts are never taken from two answers.
+// holds every account of need whole and names none of them for that block at another slot (atAnotherSlot), and whose url
+// writes the listing's desk contract for no later block (writesPast: this assumes no builder names two coming blocks of
+// one desk in one reading); nil where none does. What an answer writes of any other account, whatever block it names, has
+// no part in it, nor has what another url writes. carried is whether the update it covers is stamped with the block
+// before the target's. A listing's accounts are never taken from two answers.
 func pick(answers []answer, l listingSlots, carryLife bool, next nextBlock, need ...common.Address) (a *answer,
 	carried bool) {
 	for k := range answers {
 		a := &answers[k]
-		if !a.names(next) || atAnotherSlot(answers, a, l.account, need) {
+		if !a.names(next) || atAnotherSlot(answers, a, l.account, need) ||
+			slices.ContainsFunc(answers, func(b answer) bool {
+				return b.rank == a.rank && b.writesPast(l.account, next.number)
+			}) {
 			continue
 		}
 		ok, carried := a.covers(l, carryLife)
@@ -710,22 +729,25 @@ func pick(answers []answer, l listingSlots, carryLife bool, next nextBlock, need
 }
 
 // headRead is a listing's head read: its doorView, its pool's balances of both tokens, the front's clock, each side's
-// top (the door's quoteFillable of the most the front takes), the words its level ends are read from (rungs), and the
-// pool's code version, result saying which of the eight answered, the block they were read at and the multicall that
-// read them (nil where the node's answer did not name it). On a front read through /state, carried is whether the
-// listing's update in the answer is stamped with the block before the target's, which a fill reads in the target block
-// alone (readBuilderHead).
+// top (the door's quoteFillable of the most the front takes), the words its level ends are read from (rungs), and
+// what the pool answers of its version, its compliance hook and its lenders, result saying which of them answered, the
+// block they were read at and the multicall that read them (nil where the node's answer did not name it). On a front
+// read through /state, carried is whether the listing's update in the answer is stamped with the block before the
+// target's, which a fill reads in the target block alone (readBuilderHead).
 type headRead struct {
-	view            doorViewOut
-	balances        [2]*big.Int
-	clock           frontClock
-	tops            [2]fillableOut
-	rungs           rungRead
-	poolCodeVersion uint32
-	result          []bool
-	block           *big.Int
-	multicall       *common.Address
-	carried         bool
+	view      doorViewOut
+	balances  [2]*big.Int
+	clock     frontClock
+	tops      [2]fillableOut
+	rungs     rungRead
+	result    []bool
+	block     *big.Int
+	multicall *common.Address
+	carried   bool
+	// poolViews are what the listing's pool answered of its version and its compliance hook (Front.poolRefuses), and
+	// lenderViews of its lenders (routable), each nil where it reverted
+	poolViews   [2][]byte
+	lenderViews [][]byte
 	// ce is the listing's cache entry at the head the refresh read (nil: none), key the bytes of its override, and held
 	// what was priced under both before: the refresh then reads nothing more
 	ce   *headEntry
@@ -740,6 +762,8 @@ type headRead struct {
 	// msOK: on a chain with BEP-706's millisecond precompile (builderClock.msPrecompile), 0x70 answered consistently at
 	// the head and in the target block's override (either empty pre-BEP-706 or the exact targetMs placed via prevRandao)
 	msOK bool
+	// deskLive is whether the listing's desk is live at the head (listingSlots.live)
+	deskLive bool
 	// headSec is the head's second as the facts read it (0: not read), and entries the entries of the listing's
 	// source ids read with them (builderFacts.entries)
 	headSec uint64
@@ -763,6 +787,24 @@ type prefetch struct {
 	at    []override
 	raws  []hexutil.Bytes
 	ok    []bool
+}
+
+// near is the sizes pf asked where points, those the refresh draws, are the same but for a move of each by at most
+// 1/2048, else points: a move of the price moves the sizes at the levels' ends and at a side's own by as much, and a
+// side is asked 1/1024 under its end (underDepth).
+func (pf *prefetch) near(points [2][]*big.Int) [2][]*big.Int {
+	if pf == nil {
+		return points
+	}
+	for dir := range points {
+		if !slices.EqualFunc(points[dir], pf.sizes[dir], func(a, b *big.Int) bool {
+			d := new(big.Int).Sub(a, b)
+			return d.Lsh(d.Abs(d), 11).Cmp(b) <= 0
+		}) {
+			return points
+		}
+	}
+	return pf.sizes
 }
 
 // answers are pf's answers of the pinned read's door calls at points: each size's quote, then where plan each size's
@@ -856,10 +898,15 @@ func askedWindow(v DoorView, o override, clk builderClock, allowanceMs, targetMs
 	return at
 }
 
-// headReads is how many calls a head read makes (headCalls).
-const headReads = 8
+// headReads is how many calls a head read makes (headCalls), lendersAt the place of the first of them that asks the
+// pool its lenders: how many it has, then each of the first maxLenders.
+const (
+	lendersAt = 9
+	headReads = lendersAt + 1 + maxLenders
+)
 
-// headCalls are a listing's eight head reads, in headRead's order.
+// headCalls are a listing's head reads, in headRead's order: its pool's compliance hook and lenders are asked with everything else
+// the refresh reads of the listing, in the same block.
 func headCalls(front, door common.Address, listing uint32, tokens [2]common.Address, custody common.Address,
 	maxIn *big.Int) []call {
 	calls := []call{{abi: &frontABI, target: front, method: "doorView", params: []any{big.NewInt(int64(listing))}}}
@@ -872,7 +919,13 @@ func headCalls(front, door common.Address, listing uint32, tokens [2]common.Addr
 			params: []any{tokens[dir], tokens[1-dir], maxIn}})
 	}
 	calls = append(calls, rungCall(front, listing))
-	return append(calls, call{abi: &poolABI, target: custody, method: "poolCodeVersion"})
+	for _, view := range []string{"poolCodeVersion", "complianceConfig", "venueCount"} {
+		calls = append(calls, call{abi: &poolABI, target: custody, method: view})
+	}
+	for id := range uint8(maxLenders) {
+		calls = append(calls, call{abi: &poolABI, target: custody, method: "venueInfo", params: []any{id}})
+	}
+	return calls
 }
 
 // readBuilderHead is the head read of a listing of a front read through /state (f, a builder chain's), in three steps:
@@ -895,15 +948,23 @@ func headCalls(front, door common.Address, listing uint32, tokens [2]common.Addr
 // listing is quoted on that state: the answer's block is the head's next, on Ethereum its slot is the head's slot plus
 // one (its second the head's plus slotSeconds), on a chain with no beacon slot its slot, where it names one, is that
 // block's number (the block's time is then the head's milliseconds plus one block), the node ran the read in that
-// block, the desk and its slots are the ones the
-// head named, and a carried update's word carries (carries). A later slot (a missed slot, or an answer ahead of the
-// wall clock) would sample the door at a second its fill does not run at, so it quotes nothing for that refresh, and
-// the next refresh reads the next answer as usual. Where no answer is such, the read runs at the head with no
-// override, for the reserves alone, and o is zero. A node that refuses a read fails the refresh.
+// block, the desk and its slots are the ones the head named, and a carried update's word carries (carries). An answer
+// for a later slot is not read: the one for the head's next slot is still to come, or that slot was missed. After a
+// missed slot nothing new is read until the block the answer names: a late block of the slot missed, which neither the
+// node nor the /state url has seen, would make a fill sent on that answer revert. Where no answer is such, h is the
+// head's facts and o is zero: GetNewPoolState keeps the state it finds, or empties it where the facts stop the listing.
+// A node that refuses a read fails the refresh, and so does a fetch no /state url answers.
 func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Pool, se StaticExtra,
-	tokens [2]common.Address, maxIn *big.Int, skipHeld bool) (h headRead, o override, mapped bool, err error) {
-	fetched := make(chan []answer, 1)
-	go func() { fetched <- t.stateAnswers(ctx, f) }()
+	tokens [2]common.Address, maxIn *big.Int, due uint64, skipHeld bool) (h headRead, o override, mapped bool,
+	err error) {
+	fetched := sync.OnceValues(func() ([]answer, error) { return t.stateAnswers(ctx, f, due) })
+	go func() { _, _ = fetched() }()
+	// where no url answered the last fetch, the node is asked for nothing before one answers this
+	if t.shared[f.Address].failed.Load() {
+		if _, err := fetched(); err != nil {
+			return h, o, false, err
+		}
+	}
 	front, door := common.HexToAddress(se.Front), common.HexToAddress(p.Address)
 	clk := t.cfg.clock()
 	rule, err := t.slotRule(ctx, f)
@@ -911,13 +972,11 @@ func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Po
 		return h, o, false, err
 	}
 	// the chain's head, by hash, and what is held of this listing at it
-	hd, probed := t.headProbe(ctx, f)
+	hd, probed := t.headProbe(ctx, f, due)
 	var ce *headEntry
 	if probed {
 		ce = t.cache.at(door, hd)
 	}
-	var answers []answer
-	answered := false
 	// a head read asked with the facts, on the plan the facts of the head before drew (guess)
 	var ask *headAsk
 	var guess headPlan
@@ -938,7 +997,7 @@ func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Po
 		// is asked while the facts are read, and stands where they name the same plan (headPlan.same)
 		if prev := ce.getPrev(); prev != nil && hint != nil && probed && hd.time != 0 {
 			if mc, known := t.multicallOf(); known && mc == prev.multicall {
-				answers, answered = <-fetched, true
+				answers, _ := fetched()
 				guess = planHead(front, se, prev.guessAt(hd), answers, rule, clk)
 				if guess.ahead {
 					var askErr error
@@ -966,14 +1025,16 @@ func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Po
 			ce = nil
 		}
 	}
-	if !answered {
-		answers = <-fetched
+	answers, err := fetched()
+	if err != nil {
+		return h, o, false, err
 	}
 	h.block = bf.block
 	multicall := bf.multicall
 	h.multicall = &multicall
 	h.ce = ce
 	h.entries = bf.entries
+	h.deskLive = bf.slots.live()
 	if bf.headTime != nil && bf.headTime.IsUint64() {
 		h.headSec = bf.headTime.Uint64()
 	}
@@ -986,7 +1047,7 @@ func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Po
 		h.targetMs = hp.targetMs
 	}
 	if hp.later != nil {
-		t.stateLater(t.titan[f.Address][hp.later.rank].url, hp.slots.account, hp.later.number, bf.block.Uint64()+1)
+		t.stateLater(namedURL(f, hp.later.rank), hp.slots.account, hp.later.number, bf.block.Uint64()+1)
 	}
 
 	// the same head under the same override: what the refresh priced then stands
@@ -995,8 +1056,8 @@ func (t *PoolTracker) readBuilderHead(ctx context.Context, f *Front, p entity.Po
 		h.held = held
 		return h, o, false, nil
 	}
-	// no answer covers the listing's update for the head's next block: nothing of it is quoted this refresh, and its
-	// state is what the head's facts say (its doorView and the front's clock at the head), with no read of its own
+	// no answer covers the listing's update for the head's next block: nothing of it is sampled this refresh, and h is
+	// what the head's facts say (its doorView and the front's clock at the head), with no read of its own
 	if !hp.ahead && h.headSec != 0 && bf.clockOK {
 		h.view, h.clock, h.msOK = bf.at, bf.clock, bf.msOK
 		h.result = make([]bool, headReads)
@@ -1035,8 +1096,8 @@ type headPlan struct {
 	msOK     bool
 	b        binding
 	slots    listingSlots
-	// later is the answer that leaves the listing unquoted, writing its desk contract for a block past the head's next
-	// (laterWrite); nil where none does
+	// later is, where no answer covers the listing, the first that writes its desk contract for a block past the head's
+	// next (writesPast); nil where none does
 	later *answer
 }
 
@@ -1085,11 +1146,13 @@ func planHead(front common.Address, se StaticExtra, bf *builderFacts, answers []
 		return hp
 	}
 	next := nextBlock{number: bf.block.Uint64() + 1, time: headTime.Uint64() + slotSeconds, beacon: clk.beacon}
-	if hp.later = laterWrite(answers, slots.account, next.number); hp.later != nil {
-		return hp
-	}
 	a, carried := pick(answers, slots, carryLife(at.View.Scopes), next, need...)
 	if a == nil {
+		if k := slices.IndexFunc(answers, func(b answer) bool {
+			return b.writesPast(slots.account, next.number)
+		}); k >= 0 {
+			hp.later = &answers[k]
+		}
 		return hp
 	}
 	hp.carried = carried
@@ -1183,7 +1246,8 @@ func (t *PoolTracker) askHead(front, door common.Address, se StaticExtra, tokens
 }
 
 // read takes the head read's answers into h, the batch asked: mapped is whether the listing is quoted on the plan's
-// state (readBuilderHead).
+// state (readBuilderHead). A node that ran it outside the plan's block fails it (ErrMisplaced), as one that refuses it
+// does.
 func (ha *headAsk) read(h *headRead, hp headPlan, rule deskRule, front common.Address) (mapped bool, err error) {
 	if ha.batch[0].Error != nil {
 		return false, ha.batch[0].Error
@@ -1215,9 +1279,7 @@ func (ha *headAsk) read(h *headRead, hp headPlan, rule deskRule, front common.Ad
 		}
 	}
 	h.rungs = unpackRungRead(rets[6])
-	if h.result[7] {
-		h.poolCodeVersion = unpackUint32(&poolABI, "poolCodeVersion", rets[7])
-	}
+	h.poolViews, h.lenderViews = [2][]byte(rets[7:lendersAt]), rets[lendersAt:headReads]
 	blockRets := rets[head:ha.slotsAt]
 	h.msOK = hp.msOK && o.precompile && len(blockRets) > 2 &&
 		readsPrecompile(blockRets[2], o.msAnswered, o.precompileMs)
@@ -1228,8 +1290,11 @@ func (ha *headAsk) read(h *headRead, hp headPlan, rule deskRule, front common.Ad
 		}
 		h.prefetch = pf
 	}
-	if !hp.ahead || !readsBlockPlacement(blockRets, o, o.number) {
+	if !hp.ahead {
 		return false, nil
+	}
+	if !readsBlockPlacement(blockRets, o, o.number) {
+		return false, ErrMisplaced
 	}
 	pinned, ok := slotsOf(rule, front, hp.b, ha.again, ha.againHolder, rets[ha.slotsAt])
 	// an update stamped with the block before the target's stands there only where its word carries
@@ -1332,27 +1397,28 @@ func (t *PoolTracker) readBuilderFacts(ctx context.Context, f *Front, se StaticE
 		eth.DefaultBatchRetry); err != nil {
 		return nil, false, err
 	}
-	if facts[0].Error == nil {
-		if r, err := unpackTry(factsRaw, len(factCalls)); err == nil {
-			bf.headTime = unpackUint(&abi.Multicall3ABI, "getCurrentBlockTimestamp", r[0])
-			bf.slots, bf.slotted = slotsOf(rule, front, b, named, holder, r[1])
-			bf.clock, bf.clockOK = clockOf(r[2])
-			if len(r) > 3 {
-				bf.setPrecompile(r[3], hdMs)
-			}
+	// a read the node refused is no fact of the head: the refresh fails, and the next one asks again
+	if k := slices.IndexFunc(facts, refusedRead); k >= 0 {
+		return nil, false, facts[k].Error
+	}
+	if r, err := unpackTry(factsRaw, len(factCalls)); err == nil {
+		bf.headTime = unpackUint(&abi.Multicall3ABI, "getCurrentBlockTimestamp", r[0])
+		bf.slots, bf.slotted = slotsOf(rule, front, b, named, holder, r[1])
+		bf.clock, bf.clockOK = clockOf(r[2])
+		if len(r) > 3 {
+			bf.setPrecompile(r[3], hdMs)
 		}
 	}
 	if bf.slotted && guarded {
-		bf.slots.setDeskWords(facts[3:], deskWord, headQuote, headFirm)
+		bf.slots.setDeskWords(deskWord, headQuote, headFirm)
 	}
-	if facts[1].Error == nil && len(ids) == common.HashLength {
+	if len(ids) == common.HashLength {
 		bf.ids = new(big.Int).SetBytes(ids)
 	}
-	if facts[2].Error == nil && len(live) == common.HashLength {
+	if len(live) == common.HashLength {
 		bf.live = new(big.Int).SetBytes(live)
 	}
-	// a word the node refused is no fact of the head: the next refresh at it asks again
-	return bf, cacheable && !slices.ContainsFunc(facts, refusedRead), nil
+	return bf, cacheable, nil
 }
 
 // refusedRead is whether the node answered a batch's element with an error.
@@ -1441,7 +1507,7 @@ func (t *PoolTracker) readFactsAhead(ctx context.Context, f *Front, se StaticExt
 		bf.setPrecompile(rets[msAt], bf.headMs)
 	}
 	if bf.slotted && guarded {
-		bf.slots.setDeskWords(batch[1:], deskWord, headQuote, headFirm)
+		bf.slots.setDeskWords(deskWord, headQuote, headFirm)
 	}
 	bf.ids, bf.live = new(big.Int).SetBytes(got[0][:]), new(big.Int).SetBytes(got[1][:])
 	bf.entries = map[uint32]*big.Int{}
@@ -1451,16 +1517,15 @@ func (t *PoolTracker) readFactsAhead(ctx context.Context, f *Front, se StaticExt
 	return true, nil
 }
 
-// setDeskWords sets the slots' desk word, the head's quote word and its firm word, each where its read (reads, in
-// that order) answered a word.
-func (l *listingSlots) setDeskWords(reads []rpc.BatchElem, deskWord, headQuote, headFirm hexutil.Bytes) {
-	if reads[0].Error == nil && len(deskWord) == common.HashLength {
+// setDeskWords sets the slots' desk word, the head's quote word and its firm word, each where its read answered a word.
+func (l *listingSlots) setDeskWords(deskWord, headQuote, headFirm hexutil.Bytes) {
+	if len(deskWord) == common.HashLength {
 		l.deskWord, l.deskKnown = common.BytesToHash(deskWord), true
 	}
-	if reads[1].Error == nil && len(headQuote) == common.HashLength {
+	if len(headQuote) == common.HashLength {
 		l.headQuote, l.headKnown = common.BytesToHash(headQuote), true
 	}
-	if reads[2].Error == nil && len(headFirm) == common.HashLength {
+	if len(headFirm) == common.HashLength {
 		l.headFirm, l.headFirmKnown = common.BytesToHash(headFirm), true
 	}
 }
@@ -1514,8 +1579,7 @@ func (t *PoolTracker) setMulticall(a common.Address) {
 	t.mcMu.Unlock()
 }
 
-// slotRule is front f's slot rule: the per-desk rule under the front's CELL_CODEHASH, read from the front once and held
-// to the config's.
+// slotRule is front f's slot rule: the per-desk rule under the front's CELL_CODEHASH, read from the front once.
 func (t *PoolTracker) slotRule(ctx context.Context, f *Front) (deskRule, error) {
 	return slotRuleOf(ctx, t.hashes, f)
 }
@@ -1534,7 +1598,7 @@ func carryLife(scopes uint8) bool {
 	return (scopes>>3)&1 == 1 && (scopes>>1)&3 != fenceNone
 }
 
-// lastSecond is the whole second a state valid to unix millisecond ms is valid to (Extra.ValidUntil), as a reader of
+// lastSecond is the whole second a state good to unix millisecond ms is good to (Extra.ValidUntil), as a reader of
 // the state that predates ValidUntilMs takes it: valid while the second it reads the time in is at most it. On
 // Ethereum ms falls on a whole second (a block's beacon second less a whole-second allowance), and it is that second,
 // as before ValidUntilMs. On a chain whose blocks fall within seconds (BNB Chain) it is the last second wholly at or
@@ -1550,20 +1614,21 @@ func (clk builderClock) lastSecond(ms uint64) uint64 {
 	return (ms+1)/1000 - 1
 }
 
-// builderWindow is the window of a listing read through /state, whose state is good for the answer's target block
-// alone (the pinned sample s, which ran there, at targetMs): each direction is valid to that block's time, ms, and in
-// whole seconds to that time less the inclusion allowance (allowanceMs), the last second a route finding quotes it may
-// be built and still reach the block's builder (lastSecond). On a chain with no beacon slot (BNB Chain) the target block's time is
-// the head's plus one block, and a block may come late: the same block is sampled a second later too (o's second plus
-// one), each size keeping its lower output, so a word whose life ends there is not quoted. Where the listing and the
-// word both carry (carries), a fill may still read the word in the next block under the same slots: that block is
-// sampled too, one block later (clk.blockMs), each size keeping its lower output, and the state is valid to that
-// block's time. Where that sample is not read, or refuses every size of a direction (a word whose life ends before
-// that block), the direction keeps the target block's outputs, valid to that block's (cap, keep). An update already
-// carried into the target block (carried: stamped with the block before it) is read in no later block, so its window
-// is the target block alone. No other moment needs a sample: a fill lands only in those blocks, and the front's clock
-// (the block's second, SEAL, or BNB Chain's BEP-706 millisecond precompile placed via prevRandao — at targetMs, at
-// (o.time+1)*1000+999 covering the whole late second, and at nextMs) reads that sample's moment.
+// builderWindow is the window of a listing read through /state, whose word fills in the answer's target block alone
+// (the pinned sample s, which ran there, at targetMs). Route finding quotes the state for maxAge past that block's time
+// (Extra.validAt): a fill in a later block reads the word the maker wrote for that one. On a chain with no beacon slot
+// (BNB Chain) the target block's time is the head's plus one block, and a block may come late: the same block is
+// sampled a second later too (o's second plus one), each size keeping its lower output, so a word whose life ends
+// there is not quoted. Where the listing and the word both carry (carries), a fill may still read the word in the next
+// block under the same slots: that block is sampled too, one block later (clk.blockMs), each size keeping its lower
+// output. Where that sample is not read, or refuses every size of a direction (a word whose life ends before that
+// block), the direction keeps the target block's outputs (keep). Each direction's end, in whole seconds (lastSecond),
+// is the time of the last block it was sampled in, less the inclusion allowance (allowanceMs): only a reader that
+// predates ValidUntilMs stops there. An update already carried into the target block (carried: stamped with the block
+// before it) is read in no later block, so its window is the target block alone. No other moment needs a sample: the
+// word fills only in those blocks, and the front's clock (the block's second, SEAL, or BNB Chain's BEP-706 millisecond
+// precompile placed via prevRandao, at targetMs, at (o.time+1)*1000+999 covering the whole late second, and at nextMs)
+// reads that sample's moment.
 func builderWindow(v DoorView, s pinned, o override, clk builderClock, allowanceMs, targetMs uint64,
 	carried bool) (w window) {
 	end := uint64(0)
@@ -1589,14 +1654,15 @@ func builderWindow(v DoorView, s pinned, o override, clk builderClock, allowance
 		}
 		at, keep = append(at, next), append(keep, next)
 	}
+	w.targetMs = targetMs
 	for dir := range 2 {
-		w.end[dir], w.endMs[dir] = end, targetMs
+		w.end[dir] = end
 		if len(at) > 0 {
 			w.at[dir], w.keep[dir] = slices.Clone(at), slices.Clone(keep)
-			w.cap[dir], w.capMs[dir] = end, targetMs
+			w.cap[dir] = end
 		}
 		if carry {
-			w.end[dir], w.endMs[dir] = clk.lastSecond(nextMs-allowanceMs), nextMs
+			w.end[dir] = clk.lastSecond(nextMs - allowanceMs)
 		}
 	}
 	w.guarded = s.guarded

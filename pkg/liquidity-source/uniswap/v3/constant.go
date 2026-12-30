@@ -52,6 +52,11 @@ const (
 // CL, machima) still use; the pool types in gasByDexType carry a measured value instead.
 const CrossEmptyWordGas = 2500
 
+// AeroCLGasHeadroom is the unused gas a tx through aero-cl pools needs on top of what it burns: their fee hook
+// reverts with "IG" after the swap unless over 250k gas (its recordCallGasLimit) is left, and each call above the
+// hook holds back 1/64. Add it once per tx, however many swaps use aero-cl. It is not part of a swap's Gas.
+const AeroCLGasHeadroom = 300_000
+
 var (
 	zeroBI     = big.NewInt(0)
 	defaultGas = Gas{BaseGas: 109334, CrossInitTickGas: 21492, CrossEmptyWordGas: CrossEmptyWordGas}

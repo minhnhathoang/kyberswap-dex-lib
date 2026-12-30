@@ -41,12 +41,14 @@ var noWordSelector = hexutil.Encode(crypto.Keccak256([]byte("NoWord()"))[:4])
 // under the same overrides in the target block (at every sampled size, between them, outside them and at a sweep by the
 // input token's decimals: never over the door, never a size the door refuses, equal at a sampled size); then lands the
 // desks' updates, fills the ladder's first size from the taker in that block, and checks the fill paid the state's
-// output to the wei. Then, per listing, with its desk's update left out of the next block: a refresh quotes nothing,
-// and the same fill reverts NoWord there, moving none of the taker's tokens. A map whose entries hold the quote
+// output to the wei. Then, per listing, with its desk's update left out of the next block: a refresh of the listing as
+// listed, which holds no state yet, quotes nothing, and the same fill reverts NoWord there, moving none of the taker's
+// tokens. A map whose entries hold the quote
 // contracts alone, without the price contracts', quotes no listing that reads a print (on a fork whose listings read
 // none, a WORD one, that case is logged as not applying). A map that the chain has passed (replayed after its block is
 // mined) quotes nothing, nor does a map whose slot is a slot later than its block's, a carrying listing's word set to a
-// 16 s life included, while the next poll of the true map quotes again. EFFICIENT_PROP_PRINTS, required, is how many of
+// 16 s life included, while the next poll of the true map quotes again; the state read before that block was mined
+// stands in it and has ended a block later, twelve seconds on. EFFICIENT_PROP_PRINTS, required, is how many of
 // the fork's listings read a print (3 on the wstETH pool's PRINT dump, 0 on its WORD dump): exactly that many are
 // quoted as reading one (its fence kind, read from the front) and checked on the map without the price contracts'
 // entries. Where a listing carries (its binding's scopes bit 3), its word is set to carry with a
@@ -55,15 +57,12 @@ var noWordSelector = hexutil.Encode(crypto.Keccak256([]byte("NoWord()"))[:4])
 // size, and the target block's ladder stands, valid to that block's second less the allowance.
 //
 // The fills go through the front's own named entry (swapSender, which the adapter calls on a listing the front names
-// no pool for, and which pays what its paid entry pays on any other). A listing with a
-// credit mode is quoted only where EFFICIENT_PROP_CREDIT_LISTINGS names it (the config's JSON list, as every fork
-// test takes it: forkFront): then each side's first size is filled, and its first routed size too
-// where the side steps from custody to the route, each paying the state's output; a side its pool fills no size of
-// (a route its pool's credit path leaves off) has no ladder, and the door refuses there. One not named is checked to
-// have no ladder and left out of the rest. EFFICIENT_PROP_LISTING_GAS names listings' own gas (the config's JSON list).
+// no pool for, and which pays what its paid entry pays on any other). Of a listing with a credit mode each side's first
+// size is filled, and its first routed size too where the side steps from custody to the route, each paying the state's
+// output; a side its pool fills no size of (a route its pool's credit path leaves off) has no ladder, and the door
+// refuses there. One of credit mode 3 is checked to have no ladder and left out of the rest.
 //
 //	EFFICIENT_PROP_RPC=<fork> EFFICIENT_PROP_FRONT=<front> EFFICIENT_PROP_FACTORY=<door factory> \
-//	  EFFICIENT_PROP_CELL_CODEHASH=<the front's CELL_CODEHASH> EFFICIENT_PROP_SOURCES=<approved sources> \
 //	  EFFICIENT_PROP_TITAN_URLS=<state urls> EFFICIENT_PROP_STEP=<stepper> EFFICIENT_PROP_TAKER=<taker> \
 //	  EFFICIENT_PROP_PRINTS=<listings that read a print> \
 //	  go test ./pkg/liquidity-source/efficient-prop -run TestForkBuilder -v
@@ -74,14 +73,14 @@ var noWordSelector = hexutil.Encode(crypto.Keccak256([]byte("NoWord()"))[:4])
 // reset), `send` (the next block's desk updates, sent and not mined) and `mine` (that block, on the chain's 12 s grid).
 // The taker is an account the node signs for (an impersonated one on a fork), holding both tokens of every listing
 // and approving the front, whose named entry pulls each fill's input from it. EFFICIENT_PROP_CHAIN sets the chain id
-// (default Ethereum), EFFICIENT_PROP_MULTICALL the Multicall3 address and EFFICIENT_PROP_IMPLEMENTATIONS the
-// implementations (default the one the proxy runs).
+// (default Ethereum), EFFICIENT_PROP_MULTICALL the Multicall3 address, and EFFICIENT_PROP_SOURCES and
+// EFFICIENT_PROP_IMPLEMENTATIONS the approved price sources and implementations (default none named: any is taken).
 func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
-	rpcURL, front, factory, codehash := os.Getenv("EFFICIENT_PROP_RPC"), os.Getenv("EFFICIENT_PROP_FRONT"),
-		os.Getenv("EFFICIENT_PROP_FACTORY"), os.Getenv("EFFICIENT_PROP_CELL_CODEHASH")
+	rpcURL, front, factory := os.Getenv("EFFICIENT_PROP_RPC"), os.Getenv("EFFICIENT_PROP_FRONT"),
+		os.Getenv("EFFICIENT_PROP_FACTORY")
 	urls, stepper, taker := os.Getenv("EFFICIENT_PROP_TITAN_URLS"), os.Getenv("EFFICIENT_PROP_STEP"),
 		os.Getenv("EFFICIENT_PROP_TAKER")
-	if rpcURL == "" || front == "" || factory == "" || codehash == "" || urls == "" || stepper == "" || taker == "" {
+	if rpcURL == "" || front == "" || factory == "" || urls == "" || stepper == "" || taker == "" {
 		t.Skip("the fork's variables, EFFICIENT_PROP_TITAN_URLS, EFFICIENT_PROP_STEP and EFFICIENT_PROP_TAKER are not " +
 			"all set")
 	}
@@ -95,27 +94,27 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 	b := &builderFork{
 		forkRun: forkRun{t: t, ctx: ctx, client: ethrpc.New(rpcURL).SetMulticallContract(mc)},
 		urls:    strings.Split(urls, ","), stepper: strings.Fields(stepper), taker: common.HexToAddress(taker)}
-	b.cfg = b.config(front, factory, codehash, b.urls)
+	b.cfg = b.config(front, factory, b.urls)
 	pools := b.list()
 
 	// the target block's state: every listing quoted, the simulator never over the door, and a fill of its first size
 	// in that block paid the state's output
 	type filled struct {
-		p    entity.Pool
-		dir  int
-		size *big.Int
+		listed, p entity.Pool
+		dir       int
+		size      *big.Int
 	}
 	var fills []filled
-	// a listing with a credit mode the config does not name is not quoted, and is left out of the rest
+	// a listing of credit mode 3 is idle, and is left out of the rest
 	b.step("set")
 	quoted := pools[:0:0]
 	for _, p := range pools {
 		q, _ := b.refresh(b.cfg, p)
 		e := b.extra(q)
-		if e.CreditMode != 0 && b.cfg.Fronts[0].creditListing(b.static(p).Listing) == nil {
-			require.Empty(t, e.ladders()[0], "%s: a credit listing the config does not name is quoted", p.Address)
-			require.Empty(t, e.ladders()[1], "%s: a credit listing the config does not name is quoted", p.Address)
-			t.Logf("%s: listing %d has credit mode %d and no configured figures: not quoted", p.Address,
+		if e.CreditMode == creditModeAlways {
+			require.Empty(t, e.ladders()[0], "%s: a listing of credit mode 3 is quoted", p.Address)
+			require.Empty(t, e.ladders()[1], "%s: a listing of credit mode 3 is quoted", p.Address)
+			t.Logf("%s: listing %d has credit mode %d: not quoted", p.Address,
 				b.static(p).Listing, e.CreditMode)
 			continue
 		}
@@ -147,8 +146,8 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 			out := b.fillIn(p, dir, size, true, "")
 			require.Equal(t, e.ladders()[dir][0][1].ToBig(), out, "%s direction %d: the fill pays the state's output",
 				p.Address, dir)
-			t.Logf("%s direction %d: filled %s -> %s in block %d, as sampled; declared gas %d (routed %v, past %v, "+
-				"own figures %v)", p.Address, dir, size, out, o.number, gas, routed, e.Past, e.Gas != nil)
+			t.Logf("%s direction %d: filled %s -> %s in block %d, as sampled; declared gas %d (routed %v)",
+				p.Address, dir, size, out, o.number, gas, routed)
 			if c := e.Credit; c != nil && c.From[dir] > 0 && c.From[dir] < len(c.Ladders[dir]) {
 				// the side steps from custody to the route: its first routed size too, from a new state
 				b.step("set")
@@ -165,7 +164,7 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 						"declared gas %d", p.Address, dir, pt[0], out, o.number, gas)
 				}
 			}
-			fills = append(fills, filled{p: p, dir: dir, size: size})
+			fills = append(fills, filled{listed: pools[k], p: p, dir: dir, size: size})
 		}
 	}
 
@@ -176,7 +175,7 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 		}
 		cell := b.cellOf(f.p)
 		b.step("set", "--skip", cell.Hex())
-		p, o := b.refresh(b.cfg, f.p)
+		p, o := b.refresh(b.cfg, f.listed)
 		e := b.extra(p)
 		require.Empty(t, e.ladders()[0], "%s: quoted with no update of its desk in the target block", p.Address)
 		require.Empty(t, e.ladders()[1], "%s: quoted with no update of its desk in the target block", p.Address)
@@ -205,7 +204,7 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 		cells[b.cellOf(p)] = true
 	}
 	partial := b.partial(func(a common.Address) bool { return cells[a] })
-	noPrint := b.config(front, factory, codehash, []string{partial.URL})
+	noPrint := b.config(front, factory, []string{partial.URL})
 	prints := 0
 	for _, p := range pools {
 		if !printed(b.view(p).Scopes) {
@@ -241,21 +240,31 @@ func TestForkBuilderFillsTheSampledQuote(t *testing.T) {
 	b.step("set")
 	b.ready(b.cfg, pools[0], -1)
 	replay := b.replay()
-	stale := b.config(front, factory, codehash, []string{replay.URL})
+	stale := b.config(front, factory, []string{replay.URL})
 	p, _ := b.refresh(stale, pools[0])
 	e := b.extra(p)
 	require.NotZero(t, len(e.ladders()[0])+len(e.ladders()[1]),
 		"the replayed map quotes while its block is ahead of the head")
 	b.step("send")
 	b.step("mine")
-	for _, p := range pools {
-		p, _ = b.refresh(stale, p)
-		e := b.extra(p)
+	passed := func(p entity.Pool) {
+		q, _ := b.refresh(stale, p)
+		e := b.extra(q)
 		require.Empty(t, e.ladders()[0], "%s: quoted on a map the chain has passed", p.Address)
 		require.Empty(t, e.ladders()[1], "%s: quoted on a map the chain has passed", p.Address)
 		require.Zero(t, e.ValidUntil)
 	}
+	for _, p := range pools {
+		passed(p)
+	}
 	t.Logf("a map of block %d replayed at head %d: no listing quoted", replay.number, b.head().Number)
+	q, _ := b.refresh(stale, p)
+	held := b.extra(q)
+	require.Equal(t, e.ladders(), held.ladders(), "%s: its last state stands in its own block", p.Address)
+	b.step("send")
+	b.step("mine")
+	passed(p)
+	t.Logf("the state of block %d stood in it, and has ended at head %d", replay.number, b.head().Number)
 
 	// a map whose slot is a slot later than its block's (a missed slot, or an answer ahead of the wall clock): no
 	// listing is quoted, a carrying one with a 16 s life included, whose door still fills at that later second
@@ -279,11 +288,10 @@ type builderFork struct {
 	taker   common.Address
 }
 
-// config is the fork's front, read through /state at urls, with the credit listings and the listings' own gas the
-// environment names.
-func (b *builderFork) config(front, factory, codehash string, urls []string) *Config {
+// config is the fork's front, read through /state at urls.
+func (b *builderFork) config(front, factory string, urls []string) *Config {
 	f := forkFront(front, factory)
-	f.BaseTime, f.Layout, f.CellCodehash = "", LayoutBuilder, codehash
+	f.BaseTime = ""
 	f.Titan = &titan.Config{URLs: urls, Timeout: 10 * time.Second}
 	chain := valueobject.ChainIDEthereum
 	if s := os.Getenv("EFFICIENT_PROP_CHAIN"); s != "" {
@@ -340,7 +348,8 @@ func (b *builderFork) state(cfg *Config) override {
 		b.t.Cleanup(c.Close)
 		clients = append(clients, stateClient{url: url, client: c})
 	}
-	answers := fetchAnswers(b.ctx, clients, cfg.Fronts[0].Titan.Timeout, 0, nil)
+	answers, err := fetchAnswers(b.ctx, clients, cfg.Fronts[0].Titan.Timeout, 0, nil)
+	require.NoError(b.t, err)
 	var a *answer
 	for k := range answers {
 		if answers[k].number != nil && (a == nil || answers[k].number.Cmp(a.number) > 0) {
@@ -354,13 +363,16 @@ func (b *builderFork) state(cfg *Config) override {
 }
 
 // refresh refreshes p under cfg twice, the second sizing from the first's ladder, and answers the /state answer it
-// was read on. A /state server that traces the next block on the fork itself moves the fork's head while it traces,
-// so the answer is read once first, and the refreshes read it again from the server's cache.
+// was read on. The tracker's clock stands at the fork's head, which may be far from the host's. A /state server that
+// traces the next block on the fork itself moves the fork's head while it traces, so the answer is read once first,
+// and the refreshes read it again from the server's cache.
 func (b *builderFork) refresh(cfg *Config, p entity.Pool) (entity.Pool, override) {
 	t := b.t
 	o := b.state(cfg)
 	tr, err := NewPoolTracker(cfg, b.client)
 	require.NoError(t, err)
+	now := time.Unix(int64(b.head().Time), 0)
+	tr.now = func() time.Time { return now }
 	for range 2 {
 		p, err = tr.GetNewPoolState(b.ctx, p, pool.GetNewPoolStateParams{})
 		require.NoError(t, err)
@@ -684,13 +696,12 @@ func (b *builderFork) laterSlot(pools []entity.Pool) {
 	}
 	b.step(args...)
 	later := b.shifted(1)
-	shifted := b.config(b.cfg.Fronts[0].Address, b.cfg.Fronts[0].DoorFactory, b.cfg.Fronts[0].CellCodehash,
-		[]string{later.URL})
+	shifted := b.config(b.cfg.Fronts[0].Address, b.cfg.Fronts[0].DoorFactory, []string{later.URL})
 	for _, p := range pools {
 		q, o := b.ready(b.cfg, p, -1)
 		eq := b.extra(q)
 		require.NotZero(t, len(eq.ladders()[0])+len(eq.ladders()[1]), "%s: not quoted on the true map", p.Address)
-		s, _ := b.refresh(shifted, q)
+		s, _ := b.refresh(shifted, p)
 		e := b.extra(s)
 		require.Empty(t, e.ladders()[0], "%s: quoted on a map a slot later than its block's", p.Address)
 		require.Empty(t, e.ladders()[1], "%s: quoted on a map a slot later than its block's", p.Address)
@@ -758,20 +769,20 @@ func (b *builderFork) replay() *replayServer {
 // needs no /state read and sends nothing.
 //
 //	EFFICIENT_PROP_RPC=<fork> EFFICIENT_PROP_FRONT=<front> EFFICIENT_PROP_FACTORY=<door factory> \
-//	  EFFICIENT_PROP_CELL_CODEHASH=<the front's CELL_CODEHASH> EFFICIENT_PROP_FILL_BLOCK=<block> \
+//	  EFFICIENT_PROP_FILL_BLOCK=<block> \
 //	  go test ./pkg/liquidity-source/efficient-prop -run TestForkBuilderMapsAFillsSwapped -v
 func TestForkBuilderMapsAFillsSwappedToItsDoor(t *testing.T) {
-	rpcURL, front, factory, codehash := os.Getenv("EFFICIENT_PROP_RPC"), os.Getenv("EFFICIENT_PROP_FRONT"),
-		os.Getenv("EFFICIENT_PROP_FACTORY"), os.Getenv("EFFICIENT_PROP_CELL_CODEHASH")
+	rpcURL, front, factory := os.Getenv("EFFICIENT_PROP_RPC"), os.Getenv("EFFICIENT_PROP_FRONT"),
+		os.Getenv("EFFICIENT_PROP_FACTORY")
 	at, err := strconv.ParseUint(os.Getenv("EFFICIENT_PROP_FILL_BLOCK"), 10, 64)
-	if rpcURL == "" || front == "" || factory == "" || codehash == "" || err != nil {
+	if rpcURL == "" || front == "" || factory == "" || err != nil {
 		t.Skip("the fork's variables and EFFICIENT_PROP_FILL_BLOCK, a block holding a fill through a door, are not " +
 			"all set")
 	}
 	ctx := context.Background()
 	b := &builderFork{forkRun: forkRun{t: t, ctx: ctx, client: ethrpc.New(rpcURL).SetMulticallContract(multicall3)}}
 	// the parser dials no /state url: the config's is never read here
-	cfg := b.config(front, factory, codehash, []string{"http://127.0.0.1:1"})
+	cfg := b.config(front, factory, []string{"http://127.0.0.1:1"})
 	block := new(big.Int).SetUint64(at)
 	logs, err := b.client.GetETHClient().FilterLogs(ctx, ethereum.FilterQuery{FromBlock: block, ToBlock: block})
 	require.NoError(t, err)
@@ -817,20 +828,4 @@ func TestForkReadersReadTheListingsView(t *testing.T) {
 	require.Equal(t, p.Tokens[1].Address, hexutil.Encode(v.Token1[:]))
 	require.NotZero(t, v.Desk)
 	require.Equal(t, testCellA, b.cellOf(p))
-}
-
-// TestBuilderForkConfigReadsItsEnvironment checks, with no node, that the builder fork tests' config takes a credit
-// listing and a listing's own gas from the environment in the form the other fork tests take them (the config's JSON
-// lists): a front whose listings all have a credit mode is quoted by TestForkBuilderFillsTheSampledQuote only so.
-func TestBuilderForkConfigReadsItsEnvironment(t *testing.T) {
-	const front, factory = "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"
-	t.Setenv("EFFICIENT_PROP_IMPLEMENTATIONS", "0x3333333333333333333333333333333333333333")
-	t.Setenv("EFFICIENT_PROP_CREDIT_LISTINGS",
-		`[{"listing":1,"custodyBaseIn":200000,"custodyQuoteIn":210000,"routeBaseIn":900000,"routeQuoteIn":910000}]`)
-	t.Setenv("EFFICIENT_PROP_LISTING_GAS", `[{"listing":2,"baseIn":130000,"quoteIn":140000}]`)
-	b := &builderFork{forkRun: forkRun{t: t, ctx: context.Background()}}
-	cfg := b.config(front, factory, testCellHash.Hex(), []string{"http://127.0.0.1:1"})
-	require.Equal(t, []CreditListing{{Listing: 1, CustodyBaseIn: 200_000, CustodyQuoteIn: 210_000,
-		RouteBaseIn: 900_000, RouteQuoteIn: 910_000}}, cfg.Fronts[0].CreditListings)
-	require.Equal(t, []ListingGas{{Listing: 2, BaseIn: 130_000, QuoteIn: 140_000}}, cfg.Fronts[0].ListingGas)
 }

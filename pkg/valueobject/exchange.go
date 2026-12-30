@@ -94,6 +94,7 @@ const (
 	ExchangeCompoundV2                  = "compound-v2"
 	ExchangeCronaSwap                   = "cronaswap"
 	ExchangeCrystalOB                   = "crystal-ob"
+	ExchangeCrystalOBV2                 = "crystal-ob-v2"
 	ExchangeCurve                       = "curve"
 	ExchangeCurveLending                = "curve-lending"
 	ExchangeCurveLlamma                 = "curve-llamma"
@@ -186,6 +187,7 @@ const (
 	ExchangeKrptoDex                    = "kryptodex"
 	ExchangeKTX                         = "ktx"
 	ExchangeKuruOB                      = "kuru-ob"
+	ExchangeNativeOB                    = "native-ob"
 	ExchangeKuruOBV2                    = "kuru-ob-v2"
 	ExchangeKyberPMM                    = "kyber-pmm"
 	ExchangeKipseliProp                 = "kipseli-prop"
@@ -251,6 +253,7 @@ const (
 	ExchangeOndoUSDY                    = "ondo-usdy"
 	ExchangeOneInchAqua                 = "1inch-aqua"
 	ExchangeOneSwap                     = "oneswap"
+	ExchangeOortProp                    = "oort-prop"
 	ExchangeOvernightUsdp               = "overnight-usdp"
 	ExchangePancake                     = "pancake"
 	ExchangePancakeInfinityBin          = "pancake-infinity-bin"
@@ -260,6 +263,7 @@ const (
 	ExchangePancakeInfinityCLAlpha      = "pancake-infinity-cl-alpha"
 	ExchangePancakeInfinityCLBrevis     = "pancake-infinity-cl-brevis"
 	ExchangePancakeInfinityCLDynamic    = "pancake-infinity-cl-dynamic"
+	ExchangePancakeInfinityCLDualYield  = "pancake-infinity-cl-dualyield"
 	ExchangePancakeInfinityCLFairflow   = "pancake-infinity-cl-fairflow"
 	ExchangePancakeInfinityCLFeeManager = "pancake-infinity-cl-feemanager"
 	ExchangePancakeInfinityCLGeniusMeme = "pancake-infinity-cl-geniusmeme"
@@ -491,6 +495,20 @@ func IsRFQSource[T ~string](exchange T) bool {
 	return strings.HasPrefix(string(exchange), pmmSourcePrefix)
 }
 
+// LimitOrderSourceSet is the set of passive limit-order exchanges. Their orders are signed ahead of
+// time, unlike a maker quoting per request.
+var LimitOrderSourceSet = map[Exchange]struct{}{
+	ExchangeKyberSwapLimitOrder:   {},
+	ExchangeKyberSwapLimitOrderDS: {},
+	ExchangeLO1inch:               {},
+	ExchangeUniswapLO:             {},
+}
+
+func IsLimitOrderSource[T ~string](exchange T) bool {
+	_, ok := LimitOrderSourceSet[Exchange(exchange)]
+	return ok
+}
+
 // needFallbackSourceSet is a set of exchanges that
 // need to have a fallback swap (in addition to RFQ sources).
 var needFallbackSourceSet = map[Exchange]struct{}{
@@ -554,6 +572,7 @@ var PropAMMSourceSet = map[Exchange]struct{}{
 	ExchangeSyntropiaProp:      {},
 	ExchangeBoltProp:           {},
 	ExchangeEfficientProp:      {},
+	ExchangeOortProp:           {},
 }
 
 func IsPropAMMSource[T ~string](exchange T) bool {
@@ -565,6 +584,7 @@ func IsPropAMMSource[T ~string](exchange T) bool {
 // only allow a single swap in a route.
 var SingleSwapSourceSet = map[Exchange]struct{}{
 	ExchangeBebop:            {},
+	ExchangeBoltProp:         {},
 	ExchangeEfficientProp:    {},
 	ExchangeClipper:          {},
 	ExchangeOvernightUsdp:    {},

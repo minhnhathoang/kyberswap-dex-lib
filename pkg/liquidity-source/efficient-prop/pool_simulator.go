@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/goccy/go-json"
 	"github.com/holiman/uint256"
 	"github.com/samber/lo"
@@ -14,7 +12,7 @@ import (
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/entity"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/liquidity-source/ladder"
 	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/source/pool"
-	"github.com/KyberNetwork/kyberswap-dex-lib/pkg/valueobject"
+	big256 "github.com/KyberNetwork/kyberswap-dex-lib/pkg/util/big256"
 )
 
 // PoolSimulator quotes one listing door from the ladders its tracker sampled at one block (curve).
@@ -22,7 +20,8 @@ type PoolSimulator struct {
 	pool.Pool
 
 	curves [2]curve
-	// custody is what the listing's pool holds of each token: it pays every listing of that pool.
+	// custody is the state's reserve of each token: what the listing's pool holds, which pays every listing of that
+	// pool, or on a listing with a credit mode what its ladder pays, where that is more.
 	custody [2]uint256.Int
 	// filled marks a direction that took a fill in this route: it takes no other. The fill moved the side's board by
 	// its output, rounded up to a board unit of the output token, which can carry a later fill past a level's end or
@@ -31,35 +30,35 @@ type PoolSimulator struct {
 
 	staticExtra StaticExtra
 	tipCapWei   uint64
-	// gas is each direction's (0: token0 in, 1: token1 in): the listing's own figures (Extra.Gas), else its class's
-	// (gasOfClass); on a listing with a credit mode, its fills' inside the custody (Credit)
+	// gas is each direction's (0: token0 in, 1: token1 in), as the tracker decided it (Extra.Gas); on a listing with a
+	// credit mode, that of the fills its pool's own tokens pay (Credit)
 	gas [2]int64
-	// credit is whether the listing has a credit mode (Extra.Credit): a fill at or past its ladder's first routed point
-	// is a route, charged routeGas and paid past the custody, and a fill in either direction ends both, since a fill
+	// credit is whether the listing has a credit mode (Extra.Credit): a fill at or past its ladder's point From is a
+	// route through a lender, charged routeGas and paid past the custody, and one in either direction ends both, since it
 	// moves the custody and a route the pool's debt, which every later quote of either side reads. Its pool's other
 	// listings are out of the route with it: the source takes one swap a route (valueobject.SingleSwapSourceSet)
 	credit   bool
 	routeGas [2]int64
-	// routeLimit is, per direction, the gas limit its config states for a route fill, 0 where it states none
+	// routeLimit is, per direction, the gas limit known for a route fill, which every size of the listing carries, 0
+	// where none is
 	routeLimit [2]int64
-	// noneHeld is, per token, whether the pool held none of it at the state's block (Extra.NoneHeld): a fill with it
-	// in is charged gasFirstOfInput more
-	noneHeld [2]bool
 	// validUntil is the last unix second a fill quoted from the state may land, the end of the sampled window
 	// (Extra.ValidUntil); route finding (staleCheck) quotes no fill that lands after it, a fill landing allowance
 	// seconds after its quote.
 	validUntil uint64
 	allowance  uint64
-	// validUntilMs and allowanceMs are the same in milliseconds (Extra.ValidUntilMs, AllowanceMs) where the state has
-	// them, else zero: validAt then reads the second figures.
+	// validUntilMs and allowanceMs are Extra's ValidUntilMs and AllowanceMs, zero on a front read at the head
 	validUntilMs uint64
 	allowanceMs  uint64
 	staleCheck   bool
+	// staleMs is the state's age past staleLeniency as the simulator was built, which cuts every quote; zero without
+	// staleCheck and on a front read at the head
+	staleMs uint64
 	// feeDoor, where set, is the listing's verified PropAMMFeeDoor (lowercase hex); empty routes directly to the front.
-	// feeDoorGas is the extra gas of the door route over the front route (added to Gas and non-zero GasLimit).
-	feeDoor    string
-	feeDoorGas int64
+	feeDoor string
 }
+
+var uStaleCutDiv = uint256.NewInt(staleCutDiv)
 
 var (
 	_ = pool.RegisterFactory(DexType, NewPoolSimulator)
@@ -67,9 +66,11 @@ var (
 	_ = pool.RegisterUseSwapLimit(DexType)
 )
 
-// SwapInfo is a fill's class: whether it is a credit route, and where its listing's config states one, the gas limit
-// a route fill needs. The limit is not the charge: Gas is the least route fill's, which a route through the pool's
-// dearer lending venue spends more than, and GasLimit covers that one.
+// SwapInfo is a fill's class when it was quoted: whether it is a route charged its lender's figure (one the pool's own
+// swap pays from its balance is not, though the front routes it), and on a listing with a credit mode the gas limit a
+// route fill fits. The front classes the fill again as it lands, so a size quoted inside the custody carries that limit
+// too. The limit is not the charge: Gas is the least fill's of the class quoted, which a route may spend several times,
+// and GasLimit covers the dearest.
 type SwapInfo struct {
 	Routed   bool  `json:"routed,omitempty"`
 	GasLimit int64 `json:"gasLimit,omitempty"`
@@ -91,18 +92,9 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 	if err := json.Unmarshal([]byte(ep.StaticExtra), &staticExtra); err != nil {
 		return nil, err
 	}
-	// a listing's gas: its own figures where its front's config names them (Extra.Gas), its credit figures where it
-	// has a credit mode (below), else its class's (keyed on chain and the pool's on-chain poolCodeVersion())
-	baseIn, quoteIn, ok := gasOfClass(extra.ChainID, extra.PoolCodeVersion, extra.Builder, extra.Past)
-	if g := extra.Gas; g != nil {
-		if g[0] <= 0 || g[1] <= 0 {
-			return nil, ErrInvalidState
-		}
-		baseIn, quoteIn, ok = g[0], g[1], true
-	}
-	// a class with no figure: the tracker quotes no such listing, so a state with a ladder of
-	// one is not the tracker's (a credit listing's ladders ride in Credit, at its configured figures)
-	if !ok && (len(extra.Ladders[0]) > 0 || len(extra.Ladders[1]) > 0) {
+	// a plain listing's ladder comes with its gas (a credit listing's ladders and theirs are Credit's)
+	if g := extra.Gas; g != nil && (g[0] <= 0 || g[1] <= 0) ||
+		g == nil && (len(extra.Ladders[0]) > 0 || len(extra.Ladders[1]) > 0) {
 		return nil, ErrInvalidState
 	}
 
@@ -113,18 +105,7 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 	}
 	// Extra.FeeDoor is the single source of truth for the fee-door route (never fall back to StaticExtra).
 	feeDoor := extra.FeeDoor
-	var feeDoorGas int64
-	if feeDoor != "" {
-		if !common.IsHexAddress(feeDoor) || common.HexToAddress(feeDoor) == (common.Address{}) {
-			return nil, ErrInvalidState
-		}
-		var ok bool
-		if feeDoorGas, ok = resolveFeeDoorGas(extra.FeeDoorGas); !ok {
-			return nil, ErrInvalidState
-		}
-		addr := common.HexToAddress(feeDoor)
-		feeDoor = hexutil.Encode(addr[:])
-	} else if extra.FeeDoorGas != 0 {
+	if feeDoor != "" && !setAddress(&feeDoor) {
 		return nil, ErrInvalidState
 	}
 
@@ -139,25 +120,26 @@ func NewPoolSimulator(params pool.FactoryParams) (*PoolSimulator, error) {
 		}},
 		staticExtra:  staticExtra,
 		tipCapWei:    extra.TipCapWei,
-		gas:          [2]int64{baseIn, quoteIn},
 		validUntil:   extra.ValidUntil,
 		allowance:    extra.Allowance,
 		validUntilMs: extra.ValidUntilMs,
 		allowanceMs:  extra.AllowanceMs,
 		staleCheck:   params.Opts.StaleCheck,
-		noneHeld:     [2]bool{extra.NoneHeld&1 != 0, extra.NoneHeld&2 != 0},
 		feeDoor:      feeDoor,
-		feeDoorGas:   feeDoorGas,
 	}
-	if extra.BaseToken1 {
-		s.gas = [2]int64{quoteIn, baseIn}
+	if params.Opts.StaleCheck && extra.ValidUntilMs != 0 {
+		age := time.Now().UnixMilli() - int64(extra.ValidUntilMs) - staleLeniency.Milliseconds()
+		s.staleMs = uint64(max(age, 0))
+	}
+	if g := extra.Gas; g != nil {
+		s.gas = *g
 	}
 	var from [2]int
 	for i := range 2 {
 		from[i] = len(ladders[i])
 	}
 	if c := extra.Credit; c != nil {
-		// a listing with a credit mode is quoted with each class at its configured figure, its ladders in Credit alone
+		// a listing with a credit mode is quoted with each class at its own figure, its ladders in Credit alone
 		if extra.CreditMode == 0 || len(extra.Ladders[0]) > 0 || len(extra.Ladders[1]) > 0 {
 			return nil, ErrInvalidState
 		}
@@ -231,25 +213,30 @@ func (s *PoolSimulator) CalcAmountOut(params pool.CalcAmountOutParams) (*pool.Ca
 	}
 	grossBig := grossOut.ToBig()
 	if limit := params.Limit; limit != nil && !routed {
-		if l := limit.GetLimit(s.limitKey(out)); l == nil || grossBig.Cmp(l) > 0 {
+		// nil: the limit names no room for the token, as a one-swap limiter does until its swap is done
+		if l := limit.GetLimit(s.limitKey(out)); l != nil && grossBig.Cmp(l) > 0 {
 			return nil, pool.ErrNotEnoughInventory
 		}
 	}
 
+	// cut after the custody and limit checks: the chain still pays the door's full answer
+	if s.staleMs != 0 {
+		var cut, age uint256.Int
+		grossOut.Sub(&grossOut, big256.MulDivUp(&cut, &grossOut, age.SetUint64(s.staleMs*staleCutNum), uStaleCutDiv))
+		if grossOut.IsZero() {
+			return nil, ladder.ErrNoQuote
+		}
+		grossBig = grossOut.ToBig()
+	}
+
 	// On a fee-door route the partner quotes GROSS output (identical to the front route); the router applies its own
 	// per-swap extraFeePpm to the gross output and writes word 3 (0-indexed; 4th word, bytes 96..127) of the executor calldata.
-	gas, info := s.gas[in], SwapInfo{Routed: routed}
+	//
+	// The front picks the custody or the route when the fill lands: where another fill took the custody first, a size
+	// quoted inside it is routed. So each size of the listing carries the route's limit, and its own gas.
+	gas, info := s.gas[in], SwapInfo{Routed: routed, GasLimit: s.routeLimit[in]}
 	if routed {
-		gas, info.GasLimit = s.routeGas[in], s.routeLimit[in]
-	}
-	if s.feeDoor != "" {
-		gas += s.feeDoorGas
-		if info.GasLimit > 0 {
-			info.GasLimit += s.feeDoorGas
-		}
-	}
-	if s.noneHeld[in] {
-		gas += gasFirstOfInput
+		gas = s.routeGas[in]
 	}
 	return &pool.CalcAmountOutResult{
 		TokenAmountOut: &pool.TokenAmount{Token: params.TokenOut, Amount: grossBig},
@@ -269,7 +256,7 @@ func (s *PoolSimulator) UpdateBalance(params pool.UpdateBalanceParams) {
 	if inOverflow || outOverflow {
 		return
 	}
-	s.filled[in], s.noneHeld[in] = true, false
+	s.filled[in] = true
 	if s.credit {
 		s.filled[out] = true
 	}
@@ -284,13 +271,12 @@ func (s *PoolSimulator) UpdateBalance(params pool.UpdateBalanceParams) {
 	s.Info.Reserves = []*big.Int{s.custody[0].ToBig(), s.custody[1].ToBig()}
 
 	if limit := params.SwapLimitBig; limit != nil {
-		_, _, _ = limit.UpdateLimit(s.limitKey(out), s.limitKey(in),
-			params.TokenAmountOut.Amount, params.TokenAmountIn.Amount)
+		// the input adds nothing to the pool's room for it: time alone refills an outflow bucket
+		_, _, _ = limit.UpdateLimit(s.limitKey(out), s.limitKey(in), params.TokenAmountOut.Amount, new(big.Int))
 	}
 }
 
-// validAt reports whether a fill quoted in unix second now, landing within the allowance, lands within the sampled
-// window, where the sampled word and its maker's consent certainly stand.
+// validAt reports whether route finding quotes the state in unix second now (Extra.validAt).
 func (s *PoolSimulator) validAt(now uint64) bool {
 	return s.validAtMs(now * 1000)
 }
@@ -351,26 +337,4 @@ func (s *PoolSimulator) GetMetaInfo(_, _ string) any {
 		TipCapWei:       s.tipCapWei,
 		FeeDoor:         s.feeDoor,
 	}
-}
-
-// gasOfClass is a listing's class figures, keyed on its chain, its pool's on-chain poolCodeVersion(), its front's
-// build (builder: read through /state), and whether its pair is past its pool's hook pair: ok only where builder
-// matches the chain's build kind (builderChains), the (chain, poolCodeVersion) pair is known, and both figures were
-// measured (constant.go). Fails closed: an unknown or unread (0) poolCodeVersion, a build-kind mismatch, or any
-// unmeasured chain or class (currently all five chains until standalone whole-transaction executor measurements exist)
-// returns ok=false, so a listing is quoted only with figures of its own (Front.ListingGas, Front.CreditListings).
-func gasOfClass(chainID valueobject.ChainID, poolCodeVersion uint32, builder, past bool) (baseIn, quoteIn int64, ok bool) {
-	if builder != builderChains[chainID] {
-		return 0, 0, false
-	}
-	t, known := classGasByChainVersion[classGasKey{chainID: chainID, poolCodeVersion: poolCodeVersion}]
-	if !known {
-		return 0, 0, false
-	}
-	if past {
-		baseIn, quoteIn = t.pastBaseIn, t.pastQuoteIn
-	} else {
-		baseIn, quoteIn = t.hookBaseIn, t.hookQuoteIn
-	}
-	return baseIn, quoteIn, baseIn > 0 && quoteIn > 0
 }
